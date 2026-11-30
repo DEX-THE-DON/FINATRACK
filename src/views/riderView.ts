@@ -1183,15 +1183,63 @@ export function renderRiderDashboard(data: any): string {
             calcOdometerServiceStatus(true);
         }
 
-        function onShiftKmOrFuelInput() {
+        function getEffectiveStartOdo() {
+            const startEl = document.getElementById('shift_start_odo_input');
+            const parsed = parseFloat(startEl?.value);
+            return !isNaN(parsed) && parsed >= 0 ? parsed : BASE_ODOMETER;
+        }
+
+        function onShiftClosingOdoInput() {
+            const startOdo = getEffectiveStartOdo();
+            const closeEl = document.getElementById('shift_closing_odo_input');
+            const kmEl = document.getElementById('shift_km_input');
+            const closingOdo = parseFloat(closeEl?.value);
+            if (!isNaN(closingOdo) && closingOdo >= startOdo && startOdo >= 0) {
+                const calculatedKm = Number((closingOdo - startOdo).toFixed(1));
+                if (kmEl) kmEl.value = String(calculatedKm);
+            } else if (closeEl && closeEl.value === '' && kmEl) {
+                kmEl.value = '';
+            }
+            onShiftKmOrFuelInput('CLOSING_ODO');
+        }
+
+        function onShiftStartOdoInput() {
+            const startOdo = getEffectiveStartOdo();
+            BASE_ODOMETER = startOdo;
+            const closeEl = document.getElementById('shift_closing_odo_input');
+            const kmEl = document.getElementById('shift_km_input');
+            const closingOdo = parseFloat(closeEl?.value);
+            if (!isNaN(closingOdo) && closingOdo >= startOdo) {
+                if (kmEl) kmEl.value = String(Number((closingOdo - startOdo).toFixed(1)));
+                onShiftKmOrFuelInput('CLOSING_ODO');
+            } else {
+                onShiftKmOrFuelInput('KM');
+            }
+        }
+
+        function onShiftKmOrFuelInput(source) {
+            const startOdo = getEffectiveStartOdo();
+            BASE_ODOMETER = startOdo;
             const liveKm = Math.max(0, parseFloat(document.getElementById('shift_km_input')?.value) || 0);
             const liveFuel = Math.max(0, parseFloat(document.getElementById('shift_fuel_cost_input')?.value) || 0);
+            const closeEl = document.getElementById('shift_closing_odo_input');
             const curEl = document.getElementById('current_odometer_input');
             const last = parseFloat(document.getElementById('last_service_odo_input')?.value) || 0;
             const interval = parseFloat(document.getElementById('service_interval_km_select')?.value) || 3000;
-            const projectedOdo = Number((BASE_ODOMETER + liveKm).toFixed(1));
 
-            if (curEl && (liveKm > 0 || document.activeElement?.id === 'shift_km_input')) {
+            let projectedOdo = Number((startOdo + liveKm).toFixed(1));
+            if (source === 'CLOSING_ODO') {
+                const explicitClosing = parseFloat(closeEl?.value);
+                if (!isNaN(explicitClosing) && explicitClosing >= startOdo) {
+                    projectedOdo = Number(explicitClosing.toFixed(1));
+                }
+            } else if (closeEl && document.activeElement?.id !== 'shift_closing_odo_input') {
+                if (liveKm > 0) {
+                    closeEl.value = String(projectedOdo);
+                }
+            }
+
+            if (curEl && (liveKm > 0 || projectedOdo > 0 || document.activeElement?.id === 'shift_km_input' || document.activeElement?.id === 'shift_closing_odo_input')) {
                 curEl.value = String(projectedOdo);
             }
 
@@ -1202,7 +1250,7 @@ export function renderRiderDashboard(data: any): string {
                     const shiftCpk = liveKm > 0 ? (liveFuel / liveKm).toFixed(2) : '0.00';
                     const nextDue = last + interval;
                     const rem = Number((nextDue - projectedOdo).toFixed(1));
-                    previewEl.innerText = '⚡ Shift CPK: Ksh ' + shiftCpk + '/km • New Odo: ' + projectedOdo.toLocaleString() + ' km (' + (rem > 0 ? rem.toLocaleString() + ' km to service' : 'Service Due!') + ')';
+                    previewEl.innerText = '⚡ Auto-Calc: ' + liveKm.toLocaleString() + ' km covered (Odo ' + startOdo.toLocaleString() + ' → ' + projectedOdo.toLocaleString() + ' km) • CPK: Ksh ' + shiftCpk + '/km • ' + (rem > 0 ? rem.toLocaleString() + ' km to service' : 'Service Due!');
                 } else {
                     previewEl.classList.add('hidden');
                 }
@@ -4770,13 +4818,31 @@ export function renderRiderDashboard(data: any): string {
                     <input type="number" step="1" min="0" inputmode="numeric" name="trips_completed" placeholder="e.g. 15 trips" class="w-full p-2.5 border dark:border-gray-700 dark:bg-gray-800 rounded-xl text-base sm:text-sm">
                 </div>
 
-                <div>
-                    <label class="block text-xs font-semibold text-gray-600 dark:text-gray-400 mb-1 flex items-center justify-between">
-                        <span>🚗 / 🛵 Kilometers Covered (KM)</span>
-                        <span class="text-[10px] font-bold text-indigo-600 dark:text-indigo-400">Syncs Odo & CPK</span>
-                    </label>
-                    <input type="number" step="any" inputmode="decimal" id="shift_km_input" name="kilometers" oninput="onShiftKmOrFuelInput()" placeholder="e.g. 85.5 km" class="w-full p-2.5 border dark:border-gray-700 dark:bg-gray-800 rounded-xl text-base sm:text-sm font-bold text-indigo-600 dark:text-indigo-300">
-                    <p id="shift-live-cpk-odo-preview" class="hidden mt-1 text-[10px] font-bold text-emerald-600 dark:text-emerald-400"></p>
+                <div class="sm:col-span-2 p-3 rounded-2xl bg-indigo-50/60 dark:bg-slate-900/90 border border-indigo-200 dark:border-indigo-800/70 space-y-2">
+                    <div class="flex items-center justify-between gap-2 flex-wrap">
+                        <span class="text-xs font-extrabold text-indigo-900 dark:text-indigo-300 flex items-center gap-1.5">
+                            <span>📟</span>
+                            <span>Flexible Odometer &amp; Auto-KM Calculator</span>
+                        </span>
+                        <span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-500/15 text-indigo-700 dark:text-cyan-300 border border-indigo-400/30">
+                            Enter End-of-Shift Odo OR KM Covered — Auto-Calculates Both!
+                        </span>
+                    </div>
+                    <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                        <div>
+                            <label class="block text-[11px] font-bold text-gray-600 dark:text-gray-400 mb-1">1. Start Odo (Auto)</label>
+                            <input type="number" step="any" inputmode="decimal" id="shift_start_odo_input" name="start_odometer" value="${currentOdometer}" oninput="onShiftStartOdoInput()" placeholder="Start Odo" class="w-full p-2 border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-800 rounded-xl text-xs font-bold text-gray-700 dark:text-gray-300">
+                        </div>
+                        <div>
+                            <label class="block text-[11px] font-extrabold text-cyan-700 dark:text-cyan-300 mb-1">2. End-of-Shift Odo Reading</label>
+                            <input type="number" step="any" inputmode="decimal" id="shift_closing_odo_input" name="closing_odometer" oninput="onShiftClosingOdoInput()" placeholder="e.g. ${Math.round(currentOdometer + 95)}" class="w-full p-2 border-2 border-cyan-400 dark:border-cyan-600 bg-white dark:bg-gray-950 rounded-xl text-xs font-black text-cyan-700 dark:text-cyan-300 focus:ring-2 focus:ring-cyan-400">
+                        </div>
+                        <div>
+                            <label class="block text-[11px] font-extrabold text-emerald-700 dark:text-emerald-300 mb-1">3. KM Covered (Auto-Calc)</label>
+                            <input type="number" step="any" inputmode="decimal" id="shift_km_input" name="kilometers" oninput="onShiftKmOrFuelInput('KM')" placeholder="Auto or type km" class="w-full p-2 border border-emerald-400 dark:border-emerald-700 bg-white dark:bg-gray-800 rounded-xl text-xs font-black text-emerald-700 dark:text-emerald-300">
+                        </div>
+                    </div>
+                    <p id="shift-live-cpk-odo-preview" class="hidden text-[11px] font-extrabold text-emerald-700 dark:text-emerald-400"></p>
                 </div>
 
                 <div>

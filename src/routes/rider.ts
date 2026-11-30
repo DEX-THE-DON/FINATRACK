@@ -847,7 +847,16 @@ riderRoutes.post('/rider/logs', async (c) => {
     : (rawShiftHours > 0 ? rawShiftHours : 8.0);
 
   const trips = parseInt(String(body['trips_completed'] || '0'), 10);
-  const km = parseFloat(String(body['kilometers'] || '0.0')) || 0.0;
+  const existingOdoForShift = getOdometerConfig(c, []);
+  const startOdoInput = parseFloat(String(body['start_odometer'] || '0.0')) || 0.0;
+  const closingOdoInput = parseFloat(String(body['closing_odometer'] || '0.0')) || 0.0;
+  const effectiveStartOdo = startOdoInput > 0 ? startOdoInput : existingOdoForShift.current_odometer;
+  const rawKmInput = parseFloat(String(body['kilometers'] || '0.0')) || 0.0;
+  const km = rawKmInput > 0
+    ? rawKmInput
+    : (closingOdoInput > effectiveStartOdo && effectiveStartOdo >= 0
+        ? Math.round((closingOdoInput - effectiveStartOdo) * 10) / 10
+        : 0.0);
   const rawEarned = parseFloat(String(body['total_earned'] || '0.0')) || 0.0;
   const fuelStation = String(body['fuel_station'] || (powerType === 'ELECTRIC' ? 'SPIRO' : 'RUBIS'));
   const fuelLitres = parseFloat(String(body['fuel_litres'] || '0.0')) || 0.0;
@@ -1024,9 +1033,11 @@ riderRoutes.post('/rider/logs', async (c) => {
 
   saveRiderLogsCookie(c, savedCookieLogs);
 
-  if (km > 0) {
+  if (km > 0 || closingOdoInput > 0) {
     const existingOdo = getOdometerConfig(c, []);
-    const nextCurrentOdo = Math.round((existingOdo.current_odometer + km) * 10) / 10;
+    const nextCurrentOdo = closingOdoInput > 0
+      ? Math.round(closingOdoInput * 10) / 10
+      : Math.round((effectiveStartOdo + km) * 10) / 10;
     saveOdometerConfigCookie(c, {
       base_odometer: nextCurrentOdo,
       current_odometer: nextCurrentOdo,
