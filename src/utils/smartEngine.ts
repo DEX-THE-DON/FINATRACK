@@ -955,3 +955,143 @@ export function computeSmartHoldingPot(params: {
   };
 }
 
+// ------------------------------------------------------------------------------
+// 🔁 SMART RECURRING BILL & TARGET CHECKER CATEGORY RESOLVERS
+// ------------------------------------------------------------------------------
+export type TargetExpenseBucket =
+  | 'Living Expenses'
+  | 'Food & Groceries'
+  | 'Fuel & Petrol / EV Swaps'
+  | 'Utilities & Bills';
+
+const BILL_CATEGORY_RULES: Array<{ pattern: RegExp; category: string; icon: string }> = [
+  {
+    pattern: /\b(food|grocer|groceries|supermarket|naivas|quickmart|carrefour|chandarana|cleanshelf|milk|mama\s*mboga|mboga|veggies|vegetables|fruits|butchery|nyama|meat|bread|lunch|dinner|breakfast|supper|meal|meals|pantry|cooking\s*gas|gas\s*refill|progas|k-?gas|total\s*gas)\b/i,
+    category: 'Food & Groceries',
+    icon: '🛒',
+  },
+  {
+    pattern: /\b(fuel|petrol|diesel|gasoline|rubis|shell|total\s*energies|ola|kobil|stabex|ev\s*swap|battery\s*swap|spiro|roam|ampersand|ev\s*charge|charging)\b/i,
+    category: 'Fuel & Petrol / EV Swaps',
+    icon: '⛽',
+  },
+  {
+    pattern: /\b(rent|landlord|house|housing|apartment|bedsitter|room|domestic|househelp|nanny|school|tuition|fees|uniform|medical|hospital|clinic|chemist|nhif|sha|shif|health|insurance|family|mum|dad|parents|kids|childcare|upkeep|personal|salon|barber|gym|clothes|laundry|transport|matatu|commute|fare)\b/i,
+    category: 'Living Expenses',
+    icon: '🏠',
+  },
+  {
+    pattern: /\b(loan|debt|fuliza|m-?shwari\s*loan|kcb\s*m-?pesa|tala|branch|hustler|helb|mortgage|kodi|installment|repayment|credit\s*card)\b/i,
+    category: 'Debt & Loan Repayments',
+    icon: '💳',
+  },
+  {
+    pattern: /\b(kplc|k\.p\.l\.c|token|tokens|prepaid|electric|electricity|power|water|sewerage|garbage|trash|waste|wifi|wi-fi|internet|zuku|safaricom\s*home|faiba|starlink|airtime|bundles|data|dstv|gotv|netflix|showmax|spotify|youtube|subscription|icloud|google\s*one)\b/i,
+    category: 'Utilities & Bills',
+    icon: '⚡',
+  },
+];
+
+const EXPLICIT_CATEGORY_ICONS: Record<string, string> = {
+  'Living Expenses': '🏠',
+  'Food & Groceries': '🛒',
+  'Fuel & Petrol / EV Swaps': '⛽',
+  'Fuel & Petrol': '⛽',
+  'EV Battery Swap & Charging': '⛽',
+  'Debt & Loan Repayments': '💳',
+};
+
+/**
+ * Infers the exact canonical category and icon for a recurring bill.
+ * Honors explicit non-default categories; otherwise inspects the bill name so
+ * Rent -> Living Expenses, Food/Groceries -> Food & Groceries, Fuel/EV -> Fuel & Petrol / EV Swaps, etc.
+ */
+export function inferSmartBillCategory(
+  billName: string,
+  requestedCategory?: string
+): { category: string; icon: string } {
+  const req = String(requestedCategory || '').trim();
+  if (req && Object.prototype.hasOwnProperty.call(EXPLICIT_CATEGORY_ICONS, req)) {
+    return {
+      category: req,
+      icon: EXPLICIT_CATEGORY_ICONS[req],
+    };
+  }
+
+  // Empty, 'AUTO', 'UTILITY', 'Utilities & Bills', or 'Utility:...' -> inspect billName
+  const text = String(billName || '').trim();
+  if (text) {
+    for (const rule of BILL_CATEGORY_RULES) {
+      if (rule.pattern.test(text)) {
+        return { category: rule.category, icon: rule.icon };
+      }
+    }
+  }
+
+  return { category: 'Utilities & Bills', icon: '⚡' };
+}
+
+function toTargetBucket(cat: string): TargetExpenseBucket | null {
+  if (cat === 'Living Expenses') return 'Living Expenses';
+  if (cat === 'Food & Groceries') return 'Food & Groceries';
+  if (cat === 'Fuel & Petrol / EV Swaps' || cat === 'Fuel & Petrol' || cat === 'EV Battery Swap & Charging') {
+    return 'Fuel & Petrol / EV Swaps';
+  }
+  if (cat === 'Utilities & Bills') return 'Utilities & Bills';
+  return null;
+}
+
+/**
+ * Maps an expense transaction (and optional matched recurring bill) to at most ONE
+ * of the 4 Target Checker buckets, preventing Rent/Food misrouting or double-counting.
+ */
+export function mapExpenseToTargetBucket(
+  tx: { category?: string; description?: string },
+  matchedBill?: { name?: string; category?: string } | null
+): TargetExpenseBucket | null {
+  const rawCat = String(tx?.category || '').trim();
+  const lowerCat = rawCat.toLowerCase();
+  const desc = String(tx?.description || '').trim();
+
+  if (lowerCat === 'living expenses') return 'Living Expenses';
+  if (lowerCat === 'food & groceries') return 'Food & Groceries';
+  if (lowerCat.includes('fuel') || lowerCat.includes('petrol') || lowerCat.includes('battery') || lowerCat.includes('ev swap')) {
+    return 'Fuel & Petrol / EV Swaps';
+  }
+  if (lowerCat.includes('debt') || lowerCat.includes('loan')) {
+    return null;
+  }
+
+  if (matchedBill) {
+    const billCat = inferSmartBillCategory(String(matchedBill.name || ''), matchedBill.category).category;
+    if (billCat === 'Debt & Loan Repayments') return null;
+    const mapped = toTargetBucket(billCat);
+    if (mapped) return mapped;
+  }
+
+  if (
+    rawCat === '' ||
+    lowerCat === 'utilities & bills' ||
+    lowerCat.startsWith('utility:') ||
+    lowerCat.includes('utilities') ||
+    lowerCat.includes('bill')
+  ) {
+    const inferred = inferSmartBillCategory(desc || rawCat, 'AUTO').category;
+    if (inferred === 'Debt & Loan Repayments') return null;
+    return toTargetBucket(inferred);
+  }
+
+  // Other category (e.g. 'Daily Upkeep & Misc', 'Housing', 'Medical', 'Bike Maintenance & Repairs')
+  const combined = `${rawCat} ${desc}`.trim();
+  if (combined) {
+    for (const rule of BILL_CATEGORY_RULES) {
+      if (rule.pattern.test(combined)) {
+        if (rule.category === 'Debt & Loan Repayments') return null;
+        return toTargetBucket(rule.category);
+      }
+    }
+  }
+
+  return null;
+}
+

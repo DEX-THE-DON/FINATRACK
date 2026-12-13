@@ -1,6 +1,17 @@
 import { Hono } from 'hono';
 import { getCookie, setCookie } from 'hono/cookie';
-import { AppEnv, getRequestContext, inMemoryStore } from '../db/supabase';
+import { AppEnv, getRequestContext, inMemoryStore, scopeQueryByOwner } from '../db/supabase';
+import {
+  ALL_USER_DATA_COOKIES,
+  buildCookieOptions,
+  checkRateLimit,
+  getClientIp,
+  parseSafeAmount,
+  parseSafeDate,
+  parseSafeInt,
+  sanitizeRedirectPath,
+  sanitizeText,
+} from '../utils/security';
 import {
   toDecimal,
   calculateMonthlyYield,
@@ -18,7 +29,7 @@ import {
 } from '../utils/math';
 import { parseMultipleMpesaMessages } from '../utils/mpesa';
 import { parseMultipleBankMessages } from '../utils/bankSms';
-import { parseSmartCommand } from '../utils/smartEngine';
+import { parseSmartCommand, inferSmartBillCategory } from '../utils/smartEngine';
 import { renderFinancialStatement } from '../views/statementView';
 import { Decimal } from 'decimal.js';
 import { getStrictSaverConfig, saveStrictSaverConfigCookie, getSavedRiderLogs, saveRiderLogsCookie, toggleRestDay } from './rider';
@@ -52,11 +63,10 @@ export function getSavedGoalHorizons(c: any): Record<string, GoalHorizon> {
 
 export function saveGoalHorizonsCookie(c: any, horizons: Record<string, GoalHorizon>): void {
   try {
-    setCookie(c, 'finatrack_goal_horizons', encodeURIComponent(JSON.stringify(horizons)), {
-      path: '/',
+    setCookie(c, 'finatrack_goal_horizons', encodeURIComponent(JSON.stringify(horizons)), buildCookieOptions(c, {
       maxAge: 31536000,
-      sameSite: 'Lax',
-    });
+      httpOnly: true,
+    }));
   } catch (e) {}
 }
 
@@ -162,11 +172,10 @@ export function saveAllocationRulesCookie(c: any, rules: any[]) {
       target_id: r.target_id ? String(r.target_id).trim() : null,
       is_active: 1,
     }));
-    setCookie(c, 'finatrack_allocation_rules', encodeURIComponent(JSON.stringify(clean)), {
-      path: '/',
+    setCookie(c, 'finatrack_allocation_rules', encodeURIComponent(JSON.stringify(clean)), buildCookieOptions(c, {
       maxAge: 31536000,
-      sameSite: 'Lax',
-    });
+      httpOnly: false,
+    }));
   } catch (e) {}
 }
 
@@ -235,11 +244,10 @@ export function getSavedMmfSettings(c: any): Record<string, MmfAccountSetting> {
 
 export function saveMmfSettingsCookie(c: any, settings: Record<string, MmfAccountSetting>): void {
   try {
-    setCookie(c, 'finatrack_mmf_settings', encodeURIComponent(JSON.stringify(settings)), {
-      path: '/',
+    setCookie(c, 'finatrack_mmf_settings', encodeURIComponent(JSON.stringify(settings)), buildCookieOptions(c, {
       maxAge: 31536000,
-      sameSite: 'Lax',
-    });
+      httpOnly: true,
+    }));
   } catch (e) {}
 }
 
@@ -249,13 +257,16 @@ export function saveMmfSettingsCookie(c: any, settings: Record<string, MmfAccoun
 financeRoutes.post('/accounts/create', async (c) => {
   const { supabase, userId } = await getRequestContext(c);
   const body = await c.req.parseBody();
-  const name = String(body['name'] || '').trim();
-  const accountNumber = body['account_number'] ? String(body['account_number']).trim() : null;
-  const accountType = String(body['account_type'] || 'BANK');
-  const rawRate = parseFloat(String(body['interest_rate_p_a'] || '0.0')) || 0.0;
+  const name = sanitizeText(body['name'], 100);
+  if (!name) {
+    return c.redirect('/?toast=Please+enter+a+valid+account+name', 303);
+  }
+  const accountNumber = body['account_number'] ? sanitizeText(body['account_number'], 60) : null;
+  const accountType = sanitizeText(body['account_type'] || 'BANK', 30).toUpperCase();
+  const rawRate = parseSafeAmount(body['interest_rate_p_a'], { min: 0, max: 100 });
   const inferred = inferKenyanInstitutionRate(name, accountType, rawRate);
   const interestRate = rawRate > 0 ? rawRate : inferred.ratePa;
-  const finalBalance = parseFloat(String(body['balance'] || '0.0')) || 0.0;
+  const finalBalance = parseSafeAmount(body['balance'], { min: 0 });
 
   const { data: createdAcc, error } = await supabase.from('accounts').insert({
     ...(userId ? { user_id: userId } : {}),
@@ -268,7 +279,7 @@ financeRoutes.post('/accounts/create', async (c) => {
 
   if (error) {
     console.error('Failed to create account:', error);
-    return c.redirect(`/?toast=${encodeURIComponent('Failed to create account: ' + error.message)}`, 303);
+    return c.redirect(`/?toast=${encodeURIComponent('Failed to create account. Please try again.')}`, 303);
   }
 
   if (createdAcc && createdAcc.id && interestRate > 0) {
@@ -286,25 +297,31 @@ financeRoutes.post('/accounts/create', async (c) => {
 });
 
 financeRoutes.post('/accounts/update/:id', async (c) => {
-  const { supabase } = await getRequestContext(c);
+  const { supabase, userId } = await getRequestContext(c);
   const id = c.req.param('id');
   const body = await c.req.parseBody();
-  const name = String(body['name'] || '').trim();
-  const accountNumber = body['account_number'] ? String(body['account_number']).trim() : null;
-  const accountType = String(body['account_type'] || 'BANK');
-  const rawRate = parseFloat(String(body['interest_rate_p_a'] || '0.0')) || 0.0;
+  const name = sanitizeText(body['name'], 100);
+  if (!name) {
+    return c.redirect('/?toast=Please+enter+a+valid+account+name', 303);
+  }
+  const accountNumber = body['account_number'] ? sanitizeText(body['account_number'], 60) : null;
+  const accountType = sanitizeText(body['account_type'] || 'BANK', 30).toUpperCase();
+  const rawRate = parseSafeAmount(body['interest_rate_p_a'], { min: 0, max: 100 });
   const inferred = inferKenyanInstitutionRate(name, accountType, rawRate);
   const interestRate = rawRate > 0 ? rawRate : inferred.ratePa;
-  const finalBalance = parseFloat(String(body['balance'] || '0.0')) || 0.0;
+  const finalBalance = parseSafeAmount(body['balance'], { min: 0 });
 
-  const { error } = await supabase.from('accounts').update({
-    name,
-    account_number: accountNumber,
-    account_type: accountType,
-    interest_rate_p_a: interestRate,
-    balance: finalBalance,
-    updated_at: new Date().toISOString(),
-  }).eq('id', id);
+  const { error } = await scopeQueryByOwner(
+    supabase.from('accounts').update({
+      name,
+      account_number: accountNumber,
+      account_type: accountType,
+      interest_rate_p_a: interestRate,
+      balance: finalBalance,
+      updated_at: new Date().toISOString(),
+    }).eq('id', id),
+    userId
+  );
 
   const mmfSettings = getSavedMmfSettings(c);
   mmfSettings[String(id)] = {
@@ -315,7 +332,8 @@ financeRoutes.post('/accounts/update/:id', async (c) => {
   saveMmfSettingsCookie(c, mmfSettings);
 
   if (error) {
-    return c.redirect(`/?toast=${encodeURIComponent('Account rate/balance saved locally: ' + error.message)}#mmf-card`, 303);
+    console.error('Failed to update account:', error);
+    return c.redirect(`/?toast=${encodeURIComponent('Account rate/balance saved locally.')}#mmf-card`, 303);
   }
 
   // Keep Rider Hub Strict Saver account in 100% sync if this account is linked
@@ -334,12 +352,12 @@ financeRoutes.post('/accounts/update/:id', async (c) => {
 });
 
 financeRoutes.post('/accounts/delete/:id', async (c) => {
-  const { supabase } = await getRequestContext(c);
+  const { supabase, userId } = await getRequestContext(c);
   const id = c.req.param('id');
 
-  // Decouple any linked allocation rules or bills
-  await supabase.from('allocation_rules').update({ target_id: null }).eq('target_id', id);
-  await supabase.from('bills').update({ payment_account_id: null }).eq('payment_account_id', id);
+  // Decouple any linked allocation rules or bills owned by current user
+  await scopeQueryByOwner(supabase.from('allocation_rules').update({ target_id: null }).eq('target_id', id), userId);
+  await scopeQueryByOwner(supabase.from('bills').update({ payment_account_id: null }).eq('payment_account_id', id), userId);
 
   // If deleted account is linked in Strict Saver, clear it
   try {
@@ -353,32 +371,38 @@ financeRoutes.post('/accounts/delete/:id', async (c) => {
     }
   } catch (e) {}
 
-  const { error } = await supabase.from('accounts').delete().eq('id', id);
+  const { error } = await scopeQueryByOwner(supabase.from('accounts').delete().eq('id', id), userId);
   if (error) {
-    return c.redirect(`/?toast=${encodeURIComponent('Failed to delete account: ' + error.message)}`, 303);
+    console.error('Failed to delete account:', error);
+    return c.redirect(`/?toast=${encodeURIComponent('Failed to delete account.')}`, 303);
   }
   return c.redirect('/?toast=Account+deleted+successfully', 303);
 });
 
 financeRoutes.post('/accounts/interest/config/:id', async (c) => {
-  const { supabase } = await getRequestContext(c);
+  const { supabase, userId } = await getRequestContext(c);
   const id = c.req.param('id');
   const body = await c.req.parseBody();
 
-  const ratePa = Math.max(0, parseFloat(String(body['interest_rate_p_a'] || '12.0')) || 12.0);
+  const ratePa = parseSafeAmount(body['interest_rate_p_a'] ?? 12.0, { min: 0, max: 100, fallback: 12.0 });
   const applyWht15 = body['apply_wht_15'] === '1' || body['apply_wht_15'] === 'on' || body['apply_wht_15'] === 'true';
   const autoDaily = body['auto_daily_accrual'] === '1' || body['auto_daily_accrual'] === 'on' || body['auto_daily_accrual'] === 'true';
-  const balanceInput = body['balance'] !== undefined && body['balance'] !== '' ? parseFloat(String(body['balance'])) : undefined;
+  const balanceInput = body['balance'] !== undefined && body['balance'] !== '' ? parseSafeAmount(body['balance'], { min: 0 }) : undefined;
+
+  const { data: ownedAcc } = await scopeQueryByOwner(supabase.from('accounts').select('id').eq('id', id), userId).single();
+  if (!ownedAcc) {
+    return c.redirect('/?toast=Account+not+found#mmf-card', 303);
+  }
 
   try {
     const updatePayload: any = {
       interest_rate_p_a: ratePa,
       updated_at: new Date().toISOString(),
     };
-    if (balanceInput !== undefined && !isNaN(balanceInput) && balanceInput >= 0) {
+    if (balanceInput !== undefined) {
       updatePayload.balance = balanceInput;
     }
-    await supabase.from('accounts').update(updatePayload).eq('id', id);
+    await scopeQueryByOwner(supabase.from('accounts').update(updatePayload).eq('id', id), userId);
   } catch (e) {}
 
   const mmfSettings = getSavedMmfSettings(c);
@@ -387,7 +411,7 @@ financeRoutes.post('/accounts/interest/config/:id', async (c) => {
     rate_p_a: ratePa,
     apply_wht_15: applyWht15,
     auto_daily_accrual: autoDaily,
-    ...(balanceInput !== undefined && !isNaN(balanceInput) ? { balance_override: balanceInput } : {}),
+    ...(balanceInput !== undefined ? { balance_override: balanceInput } : {}),
   };
   saveMmfSettingsCookie(c, mmfSettings);
 
@@ -401,9 +425,9 @@ financeRoutes.post('/accounts/interest/backfill/:id', async (c) => {
   const { supabase, userId } = await getRequestContext(c);
   const id = c.req.param('id');
   const body = await c.req.parseBody();
-  const days = Math.min(90, Math.max(1, parseInt(String(body['days'] || '7'), 10) || 7));
+  const days = parseSafeInt(body['days'] ?? 7, { min: 1, max: 90, fallback: 7 });
 
-  const { data: acc } = await supabase.from('accounts').select('*').eq('id', id).single();
+  const { data: acc } = await scopeQueryByOwner(supabase.from('accounts').select('*').eq('id', id), userId).single();
   if (!acc) {
     return c.redirect('/?toast=Account+not+found#mmf-card', 303);
   }
@@ -449,7 +473,7 @@ financeRoutes.post('/accounts/interest/backfill/:id', async (c) => {
   }
 
   try {
-    await supabase.from('accounts').update({ balance: runningBal, interest_rate_p_a: grossRate }).eq('id', id);
+    await scopeQueryByOwner(supabase.from('accounts').update({ balance: runningBal, interest_rate_p_a: grossRate }).eq('id', id), userId);
   } catch (e) {}
 
   mmfSettings[String(id)] = {
@@ -479,12 +503,12 @@ financeRoutes.post('/accounts/interest/log/:id', async (c) => {
     body = {};
   }
 
-  const customAmt = parseFloat(String(body['amount'] || '0.0')) || 0.0;
-  const period = String(body['period'] || (customAmt > 0 ? 'custom' : 'daily')).toLowerCase();
-  const txDate = String(body['date'] || new Date().toISOString().slice(0, 10));
-  const notes = String(body['notes'] || '').trim();
+  const customAmt = parseSafeAmount(body['amount']);
+  const period = sanitizeText(body['period'] || (customAmt > 0 ? 'custom' : 'daily'), 20).toLowerCase();
+  const txDate = parseSafeDate(body['date']);
+  const notes = sanitizeText(body['notes'], 200);
 
-  const { data: acc } = await supabase.from('accounts').select('*').eq('id', id).single();
+  const { data: acc } = await scopeQueryByOwner(supabase.from('accounts').select('*').eq('id', id), userId).single();
   if (acc) {
     const mmfSettings = getSavedMmfSettings(c);
     const curSetting = mmfSettings[String(id)] || {};
@@ -512,7 +536,7 @@ financeRoutes.post('/accounts/interest/log/:id', async (c) => {
     if (yieldAmount.greaterThan(0)) {
       const newBal = toDecimal(currentBal).plus(yieldAmount).toNumber();
       try {
-        await supabase.from('accounts').update({ balance: newBal, interest_rate_p_a: effectiveRate }).eq('id', id);
+        await scopeQueryByOwner(supabase.from('accounts').update({ balance: newBal, interest_rate_p_a: effectiveRate }).eq('id', id), userId);
       } catch (e) {}
 
       const prevLogs = curSetting.accrued_logs || [];
@@ -549,17 +573,17 @@ financeRoutes.post('/accounts/interest/log/:id', async (c) => {
 financeRoutes.post('/transfers/create', async (c) => {
   const { supabase, userId } = await getRequestContext(c);
   const body = await c.req.parseBody();
-  const fromId = String(body['from_account_id'] || '');
-  const toId = String(body['to_account_id'] || '');
-  const amtKes = parseFloat(String(body['amount'] || '0.0')) || 0.0;
+  const fromId = sanitizeText(body['from_account_id'], 80);
+  const toId = sanitizeText(body['to_account_id'], 80);
+  const amtKes = parseSafeAmount(body['amount']);
 
   if (fromId && toId && fromId !== toId && amtKes > 0) {
-    const { data: fromAcc } = await supabase.from('accounts').select('*').eq('id', fromId).single();
-    const { data: toAcc } = await supabase.from('accounts').select('*').eq('id', toId).single();
+    const { data: fromAcc } = await scopeQueryByOwner(supabase.from('accounts').select('*').eq('id', fromId), userId).single();
+    const { data: toAcc } = await scopeQueryByOwner(supabase.from('accounts').select('*').eq('id', toId), userId).single();
 
     if (fromAcc && toAcc && Number(fromAcc.balance) >= amtKes) {
-      await supabase.from('accounts').update({ balance: toDecimal(fromAcc.balance).minus(amtKes).toNumber() }).eq('id', fromId);
-      await supabase.from('accounts').update({ balance: toDecimal(toAcc.balance).plus(amtKes).toNumber() }).eq('id', toId);
+      await scopeQueryByOwner(supabase.from('accounts').update({ balance: toDecimal(fromAcc.balance).minus(amtKes).toNumber() }).eq('id', fromId), userId);
+      await scopeQueryByOwner(supabase.from('accounts').update({ balance: toDecimal(toAcc.balance).plus(amtKes).toNumber() }).eq('id', toId), userId);
 
       const today = new Date().toISOString().slice(0, 10);
       await supabase.from('transactions').insert([
@@ -594,14 +618,15 @@ financeRoutes.post('/transfers/create', async (c) => {
 financeRoutes.post('/transactions/create', async (c) => {
   const { supabase, userId } = await getRequestContext(c);
   const body = await c.req.parseBody();
-  const accountId = String(body['account_id'] || '');
-  const txType = String(body['transaction_type'] || 'EXPENSE').toUpperCase();
-  const rawCategory = String(body['category'] || 'Living Expenses').trim();
-  const customCategory = body['custom_category'] ? String(body['custom_category']).trim() : '';
-  const description = body['description'] ? String(body['description']).trim() : null;
+  const accountId = sanitizeText(body['account_id'], 80);
+  const rawTxType = sanitizeText(body['transaction_type'] || 'EXPENSE', 20).toUpperCase();
+  const txType = (rawTxType === 'INCOME' || rawTxType === 'TRANSFER') ? rawTxType : 'EXPENSE';
+  const rawCategory = sanitizeText(body['category'] || 'Living Expenses', 80);
+  const customCategory = body['custom_category'] ? sanitizeText(body['custom_category'], 80) : '';
+  const description = body['description'] ? sanitizeText(body['description'], 300) : null;
 
   let category = rawCategory;
-  let linkedBillId = body['linked_bill_id'] ? String(body['linked_bill_id']).trim() : '';
+  let linkedBillId = body['linked_bill_id'] ? sanitizeText(body['linked_bill_id'], 80) : '';
   let syncedBillName = '';
 
   if (rawCategory.startsWith('BILL:')) {
@@ -616,8 +641,11 @@ financeRoutes.post('/transactions/create', async (c) => {
     category = description.length > 25 ? description.slice(0, 25) : description;
   }
 
-  const amtKes = parseFloat(String(body['amount'] || '0.0')) || 0.0;
-  const tDate = String(body['t_date'] || new Date().toISOString().slice(0, 10));
+  const amtKes = parseSafeAmount(body['amount']);
+  if (amtKes <= 0) {
+    return c.redirect(`/?toast=${encodeURIComponent('Please enter a valid positive transaction amount.')}`, 303);
+  }
+  const tDate = parseSafeDate(body['t_date']);
   const currentMonth = tDate.slice(0, 7);
 
   let matchedBillIdx = -1;
@@ -640,8 +668,9 @@ financeRoutes.post('/transactions/create', async (c) => {
       if (matchedBillIdx >= 0) {
         const b = billsList[matchedBillIdx];
         syncedBillName = b.name;
-        if (rawCategory.startsWith('BILL:')) {
-          category = b.category || 'Utilities & Bills';
+        const resolvedBillCat = inferSmartBillCategory(b.name, b.category).category;
+        if (rawCategory.startsWith('BILL:') || rawCategory === 'Utilities & Bills') {
+          category = resolvedBillCat;
         }
       }
     } catch (e) {}
@@ -661,7 +690,7 @@ financeRoutes.post('/transactions/create', async (c) => {
 
   if (error) {
     console.error('Failed to create transaction:', error);
-    return c.redirect(`/?toast=${encodeURIComponent('Failed to save transaction: ' + error.message)}`, 303);
+    return c.redirect(`/?toast=${encodeURIComponent('Failed to save transaction.')}`, 303);
   }
 
   if (matchedBillIdx >= 0 && billsList[matchedBillIdx]) {
@@ -681,13 +710,13 @@ financeRoutes.post('/transactions/create', async (c) => {
     } catch (e) {}
   }
 
-  // Update account balance
+  // Update account balance (strictly owner-scoped)
   if (accountId) {
-    const { data: acc } = await supabase.from('accounts').select('*').eq('id', accountId).single();
+    const { data: acc } = await scopeQueryByOwner(supabase.from('accounts').select('*').eq('id', accountId), userId).single();
     if (acc) {
       const curBal = toDecimal(acc.balance);
       const newBal = txType === 'INCOME' ? curBal.plus(amtKes) : curBal.minus(amtKes);
-      await supabase.from('accounts').update({ balance: newBal.toNumber() }).eq('id', accountId);
+      await scopeQueryByOwner(supabase.from('accounts').update({ balance: newBal.toNumber() }).eq('id', accountId), userId);
     }
   }
 
@@ -699,21 +728,21 @@ financeRoutes.post('/transactions/create', async (c) => {
 });
 
 financeRoutes.post('/transactions/delete/:id', async (c) => {
-  const { supabase } = await getRequestContext(c);
+  const { supabase, userId } = await getRequestContext(c);
   const id = c.req.param('id');
   const currentMonth = new Date().toISOString().slice(0, 7);
 
   try {
-    const { data: txToDelete } = await supabase.from('transactions').select('*').eq('id', id).single();
+    const { data: txToDelete } = await scopeQueryByOwner(supabase.from('transactions').select('*').eq('id', id), userId).single();
     if (txToDelete) {
       // Reverse account balance impact if linked to an account
       if (txToDelete.account_id && !isTransferTransaction(txToDelete)) {
-        const { data: acc } = await supabase.from('accounts').select('*').eq('id', txToDelete.account_id).single();
+        const { data: acc } = await scopeQueryByOwner(supabase.from('accounts').select('*').eq('id', txToDelete.account_id), userId).single();
         if (acc) {
           const curBal = toDecimal(acc.balance);
           const amt = Number(txToDelete.amount || 0);
           const restoredBal = txToDelete.transaction_type === 'INCOME' ? curBal.minus(amt) : curBal.plus(amt);
-          await supabase.from('accounts').update({ balance: restoredBal.toNumber() }).eq('id', txToDelete.account_id);
+          await scopeQueryByOwner(supabase.from('accounts').update({ balance: restoredBal.toNumber() }).eq('id', txToDelete.account_id), userId);
         }
       }
 
@@ -746,9 +775,10 @@ financeRoutes.post('/transactions/delete/:id', async (c) => {
     }
   } catch (e) {}
 
-  const { error } = await supabase.from('transactions').delete().eq('id', id);
+  const { error } = await scopeQueryByOwner(supabase.from('transactions').delete().eq('id', id), userId);
   if (error) {
-    return c.redirect(`/?toast=${encodeURIComponent('Failed to delete transaction: ' + error.message)}`, 303);
+    console.error('Failed to delete transaction:', error);
+    return c.redirect(`/?toast=${encodeURIComponent('Failed to delete transaction.')}`, 303);
   }
   return c.redirect('/?toast=Transaction+deleted+(Accounts+%26+Recurring+Bills+re-synced)', 303);
 });
@@ -759,8 +789,11 @@ financeRoutes.post('/transactions/delete/:id', async (c) => {
 financeRoutes.post('/budgets/create', async (c) => {
   const { supabase, userId } = await getRequestContext(c);
   const body = await c.req.parseBody();
-  const category = String(body['category'] || '').trim();
-  const rawLimit = parseFloat(String(body['limit_amount'] || '0.0')) || 0.0;
+  const category = sanitizeText(body['category'], 80);
+  if (!category) {
+    return c.redirect('/?toast=Please+enter+a+valid+budget+category', 303);
+  }
+  const rawLimit = parseSafeAmount(body['limit_amount']);
 
   const { error } = await supabase.from('budgets').upsert({
     ...(userId ? { user_id: userId } : {}),
@@ -770,18 +803,19 @@ financeRoutes.post('/budgets/create', async (c) => {
 
   if (error) {
     console.error('Failed to create budget:', error);
-    return c.redirect(`/?toast=${encodeURIComponent('Failed to save budget: ' + error.message)}`, 303);
+    return c.redirect(`/?toast=${encodeURIComponent('Failed to save budget.')}`, 303);
   }
 
   return c.redirect('/?toast=Budget+saved+successfully', 303);
 });
 
 financeRoutes.post('/budgets/delete/:id', async (c) => {
-  const { supabase } = await getRequestContext(c);
+  const { supabase, userId } = await getRequestContext(c);
   const id = c.req.param('id');
-  const { error } = await supabase.from('budgets').delete().eq('id', id);
+  const { error } = await scopeQueryByOwner(supabase.from('budgets').delete().eq('id', id), userId);
   if (error) {
-    return c.redirect(`/?toast=${encodeURIComponent('Failed to delete budget: ' + error.message)}`, 303);
+    console.error('Failed to delete budget:', error);
+    return c.redirect(`/?toast=${encodeURIComponent('Failed to delete budget.')}`, 303);
   }
   return c.redirect('/?toast=Budget+category+removed', 303);
 });
@@ -863,17 +897,15 @@ financeRoutes.post('/rest-day/toggle', async (c) => {
 financeRoutes.post('/smart-entry', async (c) => {
   const { supabase, userId } = await getRequestContext(c);
   const body = await c.req.parseBody();
-  const rawInput = String(body['smart_input'] || '').trim();
-  const redirectTo = String(body['redirect_to'] || '/').startsWith('/') ? String(body['redirect_to']) : '/';
+  const rawInput = sanitizeText(body['smart_input'], 2000, true);
+  const redirectTo = sanitizeRedirectPath(body['redirect_to'], '/');
   const todayIso = new Date().toISOString().slice(0, 10);
 
   if (!rawInput) {
     return c.redirect(`${redirectTo}?toast=${encodeURIComponent('⚠️ Type a quick entry like "fuel 500" or "uber 2.5k, lunch 150" or paste an M-Pesa SMS.')}`, 303);
   }
 
-  let accQuery = supabase.from('accounts').select('*');
-  if (userId) accQuery = accQuery.eq('user_id', userId);
-  const { data: accounts } = await accQuery;
+  const { data: accounts } = await scopeQueryByOwner(supabase.from('accounts').select('*'), userId);
   const accList = accounts || [];
 
   const parsedEntries = parseSmartCommand(rawInput, accList, todayIso);
@@ -941,7 +973,7 @@ financeRoutes.post('/smart-entry', async (c) => {
       const prev = accountBalances.get(item.account_id)!;
       const next = item.transaction_type === 'INCOME' ? prev.plus(item.amount) : prev.minus(item.amount);
       accountBalances.set(item.account_id, next);
-      await supabase.from('accounts').update({ balance: next.toNumber() }).eq('id', item.account_id);
+      await scopeQueryByOwner(supabase.from('accounts').update({ balance: next.toNumber() }).eq('id', item.account_id), userId);
     }
 
     const sign = item.transaction_type === 'INCOME' ? '+' : '-';
@@ -966,11 +998,11 @@ financeRoutes.post('/smart-entry', async (c) => {
 financeRoutes.post('/goals/create', async (c) => {
   const { supabase, userId } = await getRequestContext(c);
   const body = await c.req.parseBody();
-  const title = String(body['title'] || '').trim();
-  const rawTarget = parseFloat(String(body['target_amount'] || '0.0')) || 0.0;
-  const rawSplit = parseFloat(String(body['split_percentage'] || '0.0')) || 0.0;
-  const targetDate = body['target_date'] ? String(body['target_date']) : null;
-  const rawHorizon = String(body['horizon'] || 'AUTO').toUpperCase();
+  const title = sanitizeText(body['title'], 120);
+  const rawTarget = parseSafeAmount(body['target_amount']);
+  const rawSplit = parseSafeAmount(body['split_percentage'], { min: 0, max: 100 });
+  const targetDate = body['target_date'] ? parseSafeDate(body['target_date']) : null;
+  const rawHorizon = sanitizeText(body['horizon'] || 'AUTO', 20).toUpperCase();
   const addToSplit = body['add_to_split'] === '1' || body['add_to_split'] === 'on';
 
   if (!title) {
@@ -999,7 +1031,7 @@ financeRoutes.post('/goals/create', async (c) => {
 
   if (error) {
     console.error('Failed to create goal in database:', error);
-    return c.redirect(`/?toast=${encodeURIComponent('Failed to create goal: ' + error.message)}`, 303);
+    return c.redirect(`/?toast=${encodeURIComponent('Failed to create goal.')}`, 303);
   }
 
   const effectiveHorizon: GoalHorizon =
@@ -1020,11 +1052,10 @@ financeRoutes.post('/goals/create', async (c) => {
       const existingSplits = getSavedGoalSplits(c);
       existingSplits[goal.id] = rawSplit;
       existingSplits[goal.title] = rawSplit;
-      setCookie(c, 'finatrack_goal_splits', encodeURIComponent(JSON.stringify(existingSplits)), {
-        path: '/',
+      setCookie(c, 'finatrack_goal_splits', encodeURIComponent(JSON.stringify(existingSplits)), buildCookieOptions(c, {
         maxAge: 31536000,
-        sameSite: 'Lax',
-      });
+        httpOnly: false,
+      }));
     } catch (e) {
       console.warn('Failed to save goal split cookie:', e);
     }
@@ -1037,11 +1068,10 @@ financeRoutes.post('/goals/create', async (c) => {
       const raw = getCookie(c, 'finatrack_guest_goals') || '';
       if (raw) guestGoalsList = JSON.parse(decodeURIComponent(raw));
       guestGoalsList.push({ ...goal, horizon: effectiveHorizon });
-      setCookie(c, 'finatrack_guest_goals', encodeURIComponent(JSON.stringify(guestGoalsList)), {
-        path: '/',
+      setCookie(c, 'finatrack_guest_goals', encodeURIComponent(JSON.stringify(guestGoalsList)), buildCookieOptions(c, {
         maxAge: 31536000,
-        sameSite: 'Lax',
-      });
+        httpOnly: true,
+      }));
     } catch (e) {
       console.warn('Failed to save guest goal cookie:', e);
     }
@@ -1085,11 +1115,10 @@ financeRoutes.post('/goals/horizon/:id', async (c) => {
         const updated = list.map((g: any) =>
           String(g.id) === String(id) ? { ...g, horizon: nextHorizon } : g
         );
-        setCookie(c, 'finatrack_guest_goals', encodeURIComponent(JSON.stringify(updated)), {
-          path: '/',
+        setCookie(c, 'finatrack_guest_goals', encodeURIComponent(JSON.stringify(updated)), buildCookieOptions(c, {
           maxAge: 31536000,
-          sameSite: 'Lax',
-        });
+          httpOnly: true,
+        }));
       }
     }
   } catch (e) {}
@@ -1107,24 +1136,19 @@ financeRoutes.post('/goals/link-vault', async (c) => {
     return c.redirect('/?toast=Please+select+a+valid+holding+account', 303);
   }
 
-  // 1. Get the account info
-  const { data: acc } = await supabase.from('accounts').select('*').eq('id', vaultAccountId).single();
-  const accName = acc ? acc.name : 'Master Vault';
+  // 1. Get the account info (owner-scoped)
+  const { data: acc } = await scopeQueryByOwner(supabase.from('accounts').select('*').eq('id', vaultAccountId), userId).single();
+  if (!acc) {
+    return c.redirect('/?toast=Account+not+found', 303);
+  }
+  const accName = acc.name || 'Master Vault';
 
-  // 2. Update allocation_rules where target_type is 'GOAL' or bucket contains 'Goal'
-  let ruleQuery = supabase.from('allocation_rules').update({ target_id: vaultAccountId }).eq('target_type', 'GOAL');
-  if (userId) ruleQuery = ruleQuery.eq('user_id', userId);
-  await ruleQuery;
+  // 2. Update allocation_rules where target_type is 'GOAL'
+  await scopeQueryByOwner(supabase.from('allocation_rules').update({ target_id: vaultAccountId }).eq('target_type', 'GOAL'), userId);
 
-  // 3. Update all active goals with this master vault account_id (wrapped in try/catch if column absent)
+  // 3. Update all active goals owned by this user with this master vault account_id
   try {
-    let goalQuery = supabase.from('goals').update({ account_id: vaultAccountId });
-    if (userId) {
-      goalQuery = goalQuery.eq('user_id', userId);
-    } else {
-      goalQuery = goalQuery.neq('id', '00000000-0000-0000-0000-000000000000');
-    }
-    await goalQuery;
+    await scopeQueryByOwner(supabase.from('goals').update({ account_id: vaultAccountId }), userId);
   } catch (e) {
     console.warn('account_id column not present in goals schema:', e);
   }
@@ -1151,20 +1175,17 @@ financeRoutes.post('/goals/splits/update', async (c) => {
 
   for (const u of updates) {
     try {
-      let q = supabase.from('goals').update({ split_percentage: u.pct }).eq('id', u.id);
-      if (userId) q = q.eq('user_id', userId);
-      await q;
+      await scopeQueryByOwner(supabase.from('goals').update({ split_percentage: u.pct }).eq('id', u.id), userId);
     } catch (e) {
       console.warn('Failed to update goal split in DB:', e);
     }
   }
 
   // Set cookie finatrack_goal_splits so custom & proportional splits survive page reloads and work across guest & user sessions
-  setCookie(c, 'finatrack_goal_splits', encodeURIComponent(JSON.stringify(splitMap)), {
-    path: '/',
+  setCookie(c, 'finatrack_goal_splits', encodeURIComponent(JSON.stringify(splitMap)), buildCookieOptions(c, {
     maxAge: 31536000,
-    sameSite: 'Lax',
-  });
+    httpOnly: false,
+  }));
 
   return c.redirect('/?toast=Goal+sub-split+shares+saved+successfully!', 303);
 });
@@ -1172,18 +1193,18 @@ financeRoutes.post('/goals/splits/update', async (c) => {
 financeRoutes.post('/goals/deposit-vault', async (c) => {
   const { supabase, userId } = await getRequestContext(c);
   const body = await c.req.parseBody();
-  const rawAmt = parseFloat(String(body['amount'] || '0.0')) || 0.0;
-  const vaultAccountId = String(body['vault_account_id'] || '').trim();
-  const sourceAccountId = String(body['source_account_id'] || '').trim();
+  const rawAmt = parseSafeAmount(body['amount']);
+  const vaultAccountId = sanitizeText(body['vault_account_id'], 80);
+  const sourceAccountId = sanitizeText(body['source_account_id'], 80);
 
   if (rawAmt <= 0) {
     return c.redirect('/?toast=Please+enter+a+valid+deposit+amount', 303);
   }
 
-  // Get user accounts & active goals
+  // Get user accounts & active goals (strictly owner-scoped)
   const [accRes, goalRes] = await Promise.all([
-    userId ? supabase.from('accounts').select('*').eq('user_id', userId) : supabase.from('accounts').select('*'),
-    userId ? supabase.from('goals').select('*').eq('user_id', userId) : supabase.from('goals').select('*'),
+    scopeQueryByOwner(supabase.from('accounts').select('*'), userId),
+    scopeQueryByOwner(supabase.from('goals').select('*'), userId),
   ]);
 
   const userAccounts = accRes.data || [];
@@ -1227,7 +1248,7 @@ financeRoutes.post('/goals/deposit-vault', async (c) => {
     const srcAcc = userAccounts.find(a => a.id === sourceAccountId);
     if (srcAcc) {
       const newSrcBal = toDecimal(srcAcc.balance).minus(rawAmt).toNumber();
-      await supabase.from('accounts').update({ balance: newSrcBal }).eq('id', sourceAccountId);
+      await scopeQueryByOwner(supabase.from('accounts').update({ balance: newSrcBal }).eq('id', sourceAccountId), userId);
       await supabase.from('transactions').insert({
         ...(userId ? { user_id: userId } : {}),
         account_id: sourceAccountId,
@@ -1243,7 +1264,7 @@ financeRoutes.post('/goals/deposit-vault', async (c) => {
   // Credit Master Vault Account
   if (vaultAcc) {
     const newBal = toDecimal(vaultAcc.balance).plus(rawAmt).toNumber();
-    await supabase.from('accounts').update({ balance: newBal }).eq('id', vaultAcc.id);
+    await scopeQueryByOwner(supabase.from('accounts').update({ balance: newBal }).eq('id', vaultAcc.id), userId);
     await supabase.from('transactions').insert({
       ...(userId ? { user_id: userId } : {}),
       account_id: vaultAcc.id,
@@ -1262,7 +1283,7 @@ financeRoutes.post('/goals/deposit-vault', async (c) => {
       const g = userGoals.find(item => item.id === sub.goal_id);
       if (g) {
         const newGoalAmt = toDecimal(g.current_amount).plus(sub.allocated_amount).toNumber();
-        await supabase.from('goals').update({ current_amount: newGoalAmt }).eq('id', sub.goal_id);
+        await scopeQueryByOwner(supabase.from('goals').update({ current_amount: newGoalAmt }).eq('id', sub.goal_id), userId);
       }
     }
   }
@@ -1275,19 +1296,19 @@ financeRoutes.post('/goals/fund/:id', async (c) => {
   const { supabase, userId } = await getRequestContext(c);
   const id = c.req.param('id');
   const body = await c.req.parseBody();
-  const rawAmt = parseFloat(String(body['amount'] || '0.0')) || 0.0;
-  const accountId = String(body['account_id'] || '').trim();
+  const rawAmt = parseSafeAmount(body['amount']);
+  const accountId = sanitizeText(body['account_id'], 80);
 
-  const { data: goal } = await supabase.from('goals').select('*').eq('id', id).single();
+  const { data: goal } = await scopeQueryByOwner(supabase.from('goals').select('*').eq('id', id), userId).single();
   if (goal && rawAmt > 0) {
     const newAmt = toDecimal(goal.current_amount).plus(rawAmt).toNumber();
-    await supabase.from('goals').update({ current_amount: newAmt }).eq('id', id);
+    await scopeQueryByOwner(supabase.from('goals').update({ current_amount: newAmt }).eq('id', id), userId);
 
     if (accountId) {
-      const { data: acc } = await supabase.from('accounts').select('*').eq('id', accountId).single();
+      const { data: acc } = await scopeQueryByOwner(supabase.from('accounts').select('*').eq('id', accountId), userId).single();
       if (acc) {
         const newBal = toDecimal(acc.balance).minus(rawAmt).toNumber();
-        await supabase.from('accounts').update({ balance: newBal }).eq('id', accountId);
+        await scopeQueryByOwner(supabase.from('accounts').update({ balance: newBal }).eq('id', accountId), userId);
 
         await supabase.from('transactions').insert({
           ...(userId ? { user_id: userId } : {}),
@@ -1309,20 +1330,20 @@ financeRoutes.post('/goals/withdraw/:id', async (c) => {
   const { supabase, userId } = await getRequestContext(c);
   const id = c.req.param('id');
   const body = await c.req.parseBody();
-  const rawAmt = parseFloat(String(body['amount'] || '0.0')) || 0.0;
-  const accountId = String(body['account_id'] || '').trim();
+  const rawAmt = parseSafeAmount(body['amount']);
+  const accountId = sanitizeText(body['account_id'], 80);
 
-  const { data: goal } = await supabase.from('goals').select('*').eq('id', id).single();
+  const { data: goal } = await scopeQueryByOwner(supabase.from('goals').select('*').eq('id', id), userId).single();
   if (goal && rawAmt > 0) {
     const actualWithdraw = Math.min(Number(goal.current_amount || 0), rawAmt);
     const newAmt = Decimal.max(0, toDecimal(goal.current_amount).minus(rawAmt)).toNumber();
-    await supabase.from('goals').update({ current_amount: newAmt }).eq('id', id);
+    await scopeQueryByOwner(supabase.from('goals').update({ current_amount: newAmt }).eq('id', id), userId);
 
     if (accountId && actualWithdraw > 0) {
-      const { data: acc } = await supabase.from('accounts').select('*').eq('id', accountId).single();
+      const { data: acc } = await scopeQueryByOwner(supabase.from('accounts').select('*').eq('id', accountId), userId).single();
       if (acc) {
         const newBal = toDecimal(acc.balance).plus(actualWithdraw).toNumber();
-        await supabase.from('accounts').update({ balance: newBal }).eq('id', accountId);
+        await scopeQueryByOwner(supabase.from('accounts').update({ balance: newBal }).eq('id', accountId), userId);
 
         await supabase.from('transactions').insert({
           ...(userId ? { user_id: userId } : {}),
@@ -1343,9 +1364,9 @@ financeRoutes.post('/goals/withdraw/:id', async (c) => {
 financeRoutes.post('/goals/delete/:id', async (c) => {
   const { supabase, userId } = await getRequestContext(c);
   const id = c.req.param('id');
-  await supabase.from('allocation_rules').delete().eq('target_id', id);
+  await scopeQueryByOwner(supabase.from('allocation_rules').delete().eq('target_id', id), userId);
   try {
-    await supabase.from('goals').delete().eq('id', id);
+    await scopeQueryByOwner(supabase.from('goals').delete().eq('id', id), userId);
   } catch (e) {
     console.warn('Failed to delete goal from DB:', e);
   }
@@ -1356,11 +1377,10 @@ financeRoutes.post('/goals/delete/:id', async (c) => {
     if (rawGuest) {
       let guestGoalsList = JSON.parse(decodeURIComponent(rawGuest));
       guestGoalsList = guestGoalsList.filter((g: any) => String(g.id) !== String(id));
-      setCookie(c, 'finatrack_guest_goals', encodeURIComponent(JSON.stringify(guestGoalsList)), {
-        path: '/',
+      setCookie(c, 'finatrack_guest_goals', encodeURIComponent(JSON.stringify(guestGoalsList)), buildCookieOptions(c, {
         maxAge: 31536000,
-        sameSite: 'Lax',
-      });
+        httpOnly: true,
+      }));
     }
   } catch (e) {}
 
@@ -1371,11 +1391,10 @@ financeRoutes.post('/goals/delete/:id', async (c) => {
       const rawDel = getCookie(c, 'finatrack_deleted_goals') || '';
       if (rawDel) deletedList = JSON.parse(decodeURIComponent(rawDel));
       if (!deletedList.includes(String(id))) deletedList.push(String(id));
-      setCookie(c, 'finatrack_deleted_goals', encodeURIComponent(JSON.stringify(deletedList)), {
-        path: '/',
+      setCookie(c, 'finatrack_deleted_goals', encodeURIComponent(JSON.stringify(deletedList)), buildCookieOptions(c, {
         maxAge: 31536000,
-        sameSite: 'Lax',
-      });
+        httpOnly: true,
+      }));
     } catch (e) {}
   }
 
@@ -1384,11 +1403,10 @@ financeRoutes.post('/goals/delete/:id', async (c) => {
     const splits = getSavedGoalSplits(c);
     if (splits[id] !== undefined) {
       delete splits[id];
-      setCookie(c, 'finatrack_goal_splits', encodeURIComponent(JSON.stringify(splits)), {
-        path: '/',
+      setCookie(c, 'finatrack_goal_splits', encodeURIComponent(JSON.stringify(splits)), buildCookieOptions(c, {
         maxAge: 31536000,
-        sameSite: 'Lax',
-      });
+        httpOnly: false,
+      }));
     }
   } catch (e) {}
 
@@ -1396,45 +1414,33 @@ financeRoutes.post('/goals/delete/:id', async (c) => {
 });
 
 financeRoutes.post('/goals/reset/:id', async (c) => {
-  const { supabase } = await getRequestContext(c);
+  const { supabase, userId } = await getRequestContext(c);
   const id = c.req.param('id');
-  await supabase.from('goals').update({ current_amount: 0.00 }).eq('id', id);
+  await scopeQueryByOwner(supabase.from('goals').update({ current_amount: 0.00 }).eq('id', id), userId);
   return c.redirect('/?toast=Goal+saved+amount+reset+to+Ksh+0.00', 303);
 });
 
 financeRoutes.post('/goals/reset-all', async (c) => {
   const { supabase, userId } = await getRequestContext(c);
-  let query = supabase.from('goals').update({ current_amount: 0.00 });
-  if (userId) {
-    query = query.eq('user_id', userId);
-  } else {
-    query = query.neq('id', '00000000-0000-0000-0000-000000000000');
-  }
-  await query;
+  await scopeQueryByOwner(supabase.from('goals').update({ current_amount: 0.00 }), userId);
   return c.redirect('/?toast=All+goal+balances+reset+to+Ksh+0.00#goals-card', 303);
 });
 
 financeRoutes.post('/goals/clear-all', async (c) => {
   const { supabase, userId } = await getRequestContext(c);
   try {
-    if (userId) {
-      await supabase.from('goals').delete().eq('user_id', userId);
-    } else {
-      await supabase.from('goals').delete().is('user_id', null);
-    }
+    await scopeQueryByOwner(supabase.from('goals').delete(), userId);
   } catch (e) {}
 
   try {
-    setCookie(c, 'finatrack_guest_goals', encodeURIComponent(JSON.stringify([])), {
-      path: '/',
+    setCookie(c, 'finatrack_guest_goals', encodeURIComponent(JSON.stringify([])), buildCookieOptions(c, {
       maxAge: 31536000,
-      sameSite: 'Lax',
-    });
-    setCookie(c, 'finatrack_goal_splits', encodeURIComponent(JSON.stringify({})), {
-      path: '/',
+      httpOnly: true,
+    }));
+    setCookie(c, 'finatrack_goal_splits', encodeURIComponent(JSON.stringify({})), buildCookieOptions(c, {
       maxAge: 31536000,
-      sameSite: 'Lax',
-    });
+      httpOnly: false,
+    }));
   } catch (e) {}
 
   return c.redirect('/?toast=All+goals+cleared.+Ready+for+your+personal+goals!#goals-card', 303);
@@ -1447,14 +1453,14 @@ financeRoutes.post('/goals/clear-all', async (c) => {
 financeRoutes.post('/debts/create', async (c) => {
   const { supabase, userId } = await getRequestContext(c);
   const body = await c.req.parseBody();
-  const personName = String(body['person_name'] || '').trim() || 'Lender / Counterparty';
+  const personName = sanitizeText(body['person_name'], 120) || 'Lender / Counterparty';
   const debtType = String(body['debt_type'] || 'I_OWE') === 'OWED_TO_ME' ? 'OWED_TO_ME' : 'I_OWE';
-  const rawTotal = parseFloat(String(body['total_amount'] || '0.0')) || 0.0;
-  const rawPaid = parseFloat(String(body['paid_amount'] || '0.0')) || 0.0;
-  const issuedAt = String(body['issued_at'] || new Date().toISOString().slice(0, 10));
-  const dueAt = String(body['due_at'] || new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10));
-  const description = body['description'] ? String(body['description']).trim() : null;
-  const accountId = body['account_id'] ? String(body['account_id']).trim() : null;
+  const rawTotal = parseSafeAmount(body['total_amount']);
+  const rawPaid = parseSafeAmount(body['paid_amount']);
+  const issuedAt = parseSafeDate(body['issued_at']);
+  const dueAt = parseSafeDate(body['due_at'], new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10));
+  const description = body['description'] ? sanitizeText(body['description'], 300) : null;
+  const accountId = body['account_id'] ? sanitizeText(body['account_id'], 80) : null;
   const linkAccount = body['link_account'] === '1' || body['link_account'] === 'on';
 
   const isPaid = rawPaid >= rawTotal && rawTotal > 0;
@@ -1498,14 +1504,14 @@ financeRoutes.post('/debts/create', async (c) => {
   };
   saveSalariedLoansCookie(c, [newCookieLoan, ...currentCookieLoans.filter((l) => String(l.id) !== recordId)]);
 
-  // If linking account for initial loan disbursement
+  // If linking account for initial loan disbursement (owner-scoped)
   if (linkAccount && accountId && rawTotal > 0) {
-    const { data: acc } = await supabase.from('accounts').select('*').eq('id', accountId).single();
+    const { data: acc } = await scopeQueryByOwner(supabase.from('accounts').select('*').eq('id', accountId), userId).single();
     if (acc) {
       if (debtType === 'I_OWE') {
         // I borrowed -> funds received in account
         const newBal = toDecimal(acc.balance).plus(rawTotal).toNumber();
-        await supabase.from('accounts').update({ balance: newBal }).eq('id', accountId);
+        await scopeQueryByOwner(supabase.from('accounts').update({ balance: newBal }).eq('id', accountId), userId);
         await supabase.from('transactions').insert({
           ...(userId ? { user_id: userId } : {}),
           account_id: accountId,
@@ -1518,7 +1524,7 @@ financeRoutes.post('/debts/create', async (c) => {
       } else {
         // I lent out -> funds paid out from account
         const newBal = toDecimal(acc.balance).minus(rawTotal).toNumber();
-        await supabase.from('accounts').update({ balance: newBal }).eq('id', accountId);
+        await scopeQueryByOwner(supabase.from('accounts').update({ balance: newBal }).eq('id', accountId), userId);
         await supabase.from('transactions').insert({
           ...(userId ? { user_id: userId } : {}),
           account_id: accountId,
@@ -1555,13 +1561,13 @@ financeRoutes.post('/debts/repay/:id', async (c) => {
   const { supabase, userId } = await getRequestContext(c);
   const id = c.req.param('id');
   const body = await c.req.parseBody();
-  const rawAmt = parseFloat(String(body['amount'] || '0.0')) || 0.0;
-  const accountId = body['account_id'] ? String(body['account_id']).trim() : null;
-  const paymentDate = String(body['payment_date'] || new Date().toISOString().slice(0, 10));
+  const rawAmt = parseSafeAmount(body['amount']);
+  const accountId = body['account_id'] ? sanitizeText(body['account_id'], 80) : null;
+  const paymentDate = parseSafeDate(body['payment_date']);
 
   const cookieLoans = getSavedSalariedLoans(c);
   const cookieIdx = cookieLoans.findIndex((l) => String(l.id) === String(id));
-  const { data: dbDebt } = await supabase.from('debts').select('*').eq('id', id).single();
+  const { data: dbDebt } = await scopeQueryByOwner(supabase.from('debts').select('*').eq('id', id), userId).single();
 
   const targetDebt: any = dbDebt || (cookieIdx >= 0 ? cookieLoans[cookieIdx] : null);
   if (targetDebt && rawAmt > 0) {
@@ -1570,11 +1576,11 @@ financeRoutes.post('/debts/repay/:id', async (c) => {
     const newStatus: 'ACTIVE' | 'PAID' = isPaid ? 'PAID' : 'ACTIVE';
 
     try {
-      await supabase.from('debts').update({
+      await scopeQueryByOwner(supabase.from('debts').update({
         paid_amount: newPaid,
         status: newStatus,
         updated_at: new Date().toISOString(),
-      }).eq('id', id);
+      }).eq('id', id), userId);
     } catch (e) {}
 
     if (cookieIdx >= 0) {
@@ -1602,16 +1608,16 @@ financeRoutes.post('/debts/repay/:id', async (c) => {
       ]);
     }
 
-    // Account balance update if account was selected
+    // Account balance update if account was selected (owner-scoped)
     if (accountId) {
-      const { data: acc } = await supabase.from('accounts').select('*').eq('id', accountId).single();
+      const { data: acc } = await scopeQueryByOwner(supabase.from('accounts').select('*').eq('id', accountId), userId).single();
       if (acc) {
         if (targetDebt.debt_type === 'I_OWE') {
           const newBal = toDecimal(acc.balance).minus(rawAmt).toNumber();
-          await supabase.from('accounts').update({ balance: newBal }).eq('id', accountId);
+          await scopeQueryByOwner(supabase.from('accounts').update({ balance: newBal }).eq('id', accountId), userId);
         } else {
           const newBal = toDecimal(acc.balance).plus(rawAmt).toNumber();
-          await supabase.from('accounts').update({ balance: newBal }).eq('id', accountId);
+          await scopeQueryByOwner(supabase.from('accounts').update({ balance: newBal }).eq('id', accountId), userId);
         }
       }
     }
@@ -1650,7 +1656,7 @@ financeRoutes.post('/debts/toggle-status/:id', async (c) => {
   const id = c.req.param('id');
   const cookieLoans = getSavedSalariedLoans(c);
   const cookieIdx = cookieLoans.findIndex((l) => String(l.id) === String(id));
-  const { data: dbDebt } = await supabase.from('debts').select('*').eq('id', id).single();
+  const { data: dbDebt } = await scopeQueryByOwner(supabase.from('debts').select('*').eq('id', id), userId).single();
 
   const debt: any = dbDebt || (cookieIdx >= 0 ? cookieLoans[cookieIdx] : null);
   if (debt) {
@@ -1661,11 +1667,11 @@ financeRoutes.post('/debts/toggle-status/:id', async (c) => {
     const settledDelta = Math.max(0, totalAmt - prevPaid);
 
     try {
-      await supabase.from('debts').update({
+      await scopeQueryByOwner(supabase.from('debts').update({
         status: newStatus,
         paid_amount: newPaid,
         updated_at: new Date().toISOString(),
-      }).eq('id', id);
+      }).eq('id', id), userId);
     } catch (e) {}
 
     if (cookieIdx >= 0) {
@@ -1696,10 +1702,10 @@ financeRoutes.post('/debts/toggle-status/:id', async (c) => {
 });
 
 financeRoutes.post('/debts/delete/:id', async (c) => {
-  const { supabase } = await getRequestContext(c);
+  const { supabase, userId } = await getRequestContext(c);
   const id = c.req.param('id');
   try {
-    await supabase.from('debts').delete().eq('id', id);
+    await scopeQueryByOwner(supabase.from('debts').delete().eq('id', id), userId);
   } catch (e) {}
   const remainingCookieLoans = getSavedSalariedLoans(c).filter((l) => String(l.id) !== String(id));
   saveSalariedLoansCookie(c, remainingCookieLoans);
@@ -1713,12 +1719,17 @@ financeRoutes.post('/debts/delete/:id', async (c) => {
 financeRoutes.post('/bills/create', async (c) => {
   const { supabase, userId } = await getRequestContext(c);
   const body = await c.req.parseBody();
-  const title = String(body['title'] || '').trim();
-  const category = String(body['category'] || 'UTILITY').trim();
-  const rawAmt = parseFloat(String(body['amount'] || '0.0')) || 0.0;
-  const dueDay = parseInt(String(body['due_day'] || '1'), 10);
-  const paymentAccountId = body['payment_account_id'] ? String(body['payment_account_id']) : null;
-  const notes = body['notes'] ? String(body['notes']).trim() : null;
+  const title = sanitizeText(body['title'], 120);
+  if (!title) {
+    return c.redirect('/?toast=Please+enter+a+valid+bill+title', 303);
+  }
+  const rawCategory = String(body['category'] || 'AUTO').trim();
+  const resolvedCreate = inferSmartBillCategory(title, rawCategory);
+  const category = sanitizeText(resolvedCreate.category, 60);
+  const rawAmt = parseSafeAmount(body['amount']);
+  const dueDay = parseSafeInt(body['due_day'] ?? 1, { min: 1, max: 31, fallback: 1 });
+  const paymentAccountId = body['payment_account_id'] ? sanitizeText(body['payment_account_id'], 80) : null;
+  const notes = body['notes'] ? sanitizeText(body['notes'], 300) : null;
 
   const { error } = await supabase.from('bills').insert({
     ...(userId ? { user_id: userId } : {}),
@@ -1733,7 +1744,7 @@ financeRoutes.post('/bills/create', async (c) => {
 
   if (error) {
     console.error('Failed to create bill:', error);
-    return c.redirect(`/?toast=${encodeURIComponent('Failed to save bill: ' + error.message)}`, 303);
+    return c.redirect(`/?toast=${encodeURIComponent('Failed to save bill.')}`, 303);
   }
 
   return c.redirect('/?toast=Recurring+bill+added+successfully', 303);
@@ -1743,24 +1754,25 @@ financeRoutes.post('/bills/pay/:id', async (c) => {
   const { supabase, userId } = await getRequestContext(c);
   const id = c.req.param('id');
   const body = await c.req.parseBody();
-  const paymentAccountId = body['payment_account_id'] ? String(body['payment_account_id']) : null;
+  const paymentAccountId = body['payment_account_id'] ? sanitizeText(body['payment_account_id'], 80) : null;
 
-  const { data: bill } = await supabase.from('bills').select('*').eq('id', id).single();
+  const { data: bill } = await scopeQueryByOwner(supabase.from('bills').select('*').eq('id', id), userId).single();
   if (bill) {
     const today = new Date().toISOString().slice(0, 10);
-    await supabase.from('bills').update({ last_paid_date: today }).eq('id', id);
+    await scopeQueryByOwner(supabase.from('bills').update({ last_paid_date: today }).eq('id', id), userId);
 
     const accId = paymentAccountId || bill.payment_account_id;
     if (accId) {
-      const { data: acc } = await supabase.from('accounts').select('*').eq('id', accId).single();
+      const { data: acc } = await scopeQueryByOwner(supabase.from('accounts').select('*').eq('id', accId), userId).single();
       if (acc) {
         const newBal = toDecimal(acc.balance).minus(bill.amount).toNumber();
-        await supabase.from('accounts').update({ balance: newBal }).eq('id', accId);
+        await scopeQueryByOwner(supabase.from('accounts').update({ balance: newBal }).eq('id', accId), userId);
+        const billCatResolved = inferSmartBillCategory(bill.title || '', bill.category).category;
         await supabase.from('transactions').insert({
           ...(userId ? { user_id: userId } : {}),
           account_id: accId,
           transaction_type: 'EXPENSE',
-          category: `Utility: ${bill.category}`,
+          category: billCatResolved,
           amount: bill.amount,
           description: `Bill Payment: ${bill.title}`,
           date: today,
@@ -1773,11 +1785,12 @@ financeRoutes.post('/bills/pay/:id', async (c) => {
 });
 
 financeRoutes.post('/bills/delete/:id', async (c) => {
-  const { supabase } = await getRequestContext(c);
+  const { supabase, userId } = await getRequestContext(c);
   const id = c.req.param('id');
-  const { error } = await supabase.from('bills').delete().eq('id', id);
+  const { error } = await scopeQueryByOwner(supabase.from('bills').delete().eq('id', id), userId);
   if (error) {
-    return c.redirect(`/?toast=${encodeURIComponent('Failed to delete bill: ' + error.message)}`, 303);
+    console.error('Failed to delete bill:', error);
+    return c.redirect(`/?toast=${encodeURIComponent('Failed to delete bill.')}`, 303);
   }
   return c.redirect('/?toast=Bill+removed', 303);
 });
@@ -1791,10 +1804,10 @@ financeRoutes.post('/bills/delete/:id', async (c) => {
 financeRoutes.post('/split/distribute', async (c) => {
   const { supabase, userId } = await getRequestContext(c);
   const body = await c.req.parseBody();
-  const rawAmt = parseFloat(String(body['amount'] || '0.0')) || 0.0;
-  const sourceAccountId = body['source_account_id'] ? String(body['source_account_id']) : null;
+  const rawAmt = parseSafeAmount(body['amount']);
+  const sourceAccountId = body['source_account_id'] ? sanitizeText(body['source_account_id'], 80) : null;
   const sweepOverflow = String(body['sweep_overflow'] || '') === '1';
-  const baseTarget = parseFloat(String(body['base_target'] || '0.0')) || 0.0;
+  const baseTarget = parseSafeAmount(body['base_target']);
 
   if (rawAmt <= 0) return c.redirect('/?toast=Please+enter+a+valid+amount', 303);
 
@@ -1807,9 +1820,7 @@ financeRoutes.post('/split/distribute', async (c) => {
 
   let dbRules: any[] = [];
   try {
-    let query = supabase.from('allocation_rules').select('*').eq('is_active', 1);
-    if (userId) query = query.eq('user_id', userId);
-    const { data } = await query;
+    const { data } = await scopeQueryByOwner(supabase.from('allocation_rules').select('*').eq('is_active', 1), userId);
     dbRules = data || [];
   } catch (e) {
     dbRules = [];
@@ -1817,12 +1828,12 @@ financeRoutes.post('/split/distribute', async (c) => {
 
   const rules = resolveEffectiveAllocationRules(c, dbRules);
 
-  // Get user accounts, goals, debts & bills for smart destination matching
+  // Get user accounts, goals, debts & bills for smart destination matching (strictly owner-scoped)
   const [accRes, goalRes, debtRes, billRes] = await Promise.all([
-    userId ? supabase.from('accounts').select('*').eq('user_id', userId) : supabase.from('accounts').select('*'),
-    userId ? supabase.from('goals').select('*').eq('user_id', userId) : supabase.from('goals').select('*'),
-    userId ? supabase.from('debts').select('*').eq('user_id', userId) : supabase.from('debts').select('*'),
-    userId ? supabase.from('bills').select('*').eq('user_id', userId) : supabase.from('bills').select('*'),
+    scopeQueryByOwner(supabase.from('accounts').select('*'), userId),
+    scopeQueryByOwner(supabase.from('goals').select('*'), userId),
+    scopeQueryByOwner(supabase.from('debts').select('*'), userId),
+    scopeQueryByOwner(supabase.from('bills').select('*'), userId),
   ]);
   const userAccounts = accRes.data || [];
   let userGoals = goalRes.data || [];
@@ -1850,7 +1861,7 @@ financeRoutes.post('/split/distribute', async (c) => {
     const srcAcc = userAccounts.find(a => String(a.id) === String(sourceAccountId));
     if (srcAcc) {
       const newSrcBal = toDecimal(srcAcc.balance).minus(rawAmt).toNumber();
-      await supabase.from('accounts').update({ balance: newSrcBal }).eq('id', sourceAccountId);
+      await scopeQueryByOwner(supabase.from('accounts').update({ balance: newSrcBal }).eq('id', sourceAccountId), userId);
       await supabase.from('transactions').insert({
         ...(userId ? { user_id: userId } : {}),
         account_id: sourceAccountId,
@@ -1903,7 +1914,7 @@ financeRoutes.post('/split/distribute', async (c) => {
       if (targetAcc) {
         const newBal = toDecimal(targetAcc.balance).plus(splitAmt).toNumber();
         targetAcc.balance = newBal;
-        await supabase.from('accounts').update({ balance: newBal }).eq('id', targetAcc.id);
+        await scopeQueryByOwner(supabase.from('accounts').update({ balance: newBal }).eq('id', targetAcc.id), userId);
         await supabase.from('transactions').insert({
           ...(userId ? { user_id: userId } : {}),
           account_id: targetAcc.id,
@@ -1943,7 +1954,7 @@ financeRoutes.post('/split/distribute', async (c) => {
       if (vaultAcc) {
         const newBal = toDecimal(vaultAcc.balance).plus(splitAmt).toNumber();
         vaultAcc.balance = newBal;
-        await supabase.from('accounts').update({ balance: newBal }).eq('id', vaultAcc.id);
+        await scopeQueryByOwner(supabase.from('accounts').update({ balance: newBal }).eq('id', vaultAcc.id), userId);
         await supabase.from('transactions').insert({
           ...(userId ? { user_id: userId } : {}),
           account_id: vaultAcc.id,
@@ -1960,7 +1971,7 @@ financeRoutes.post('/split/distribute', async (c) => {
         const newGoalAmt = toDecimal(specificGoal.current_amount).plus(splitAmt).toNumber();
         specificGoal.current_amount = newGoalAmt;
         try {
-          await supabase.from('goals').update({ current_amount: newGoalAmt }).eq('id', specificGoal.id);
+          await scopeQueryByOwner(supabase.from('goals').update({ current_amount: newGoalAmt }).eq('id', specificGoal.id), userId);
         } catch (e) {}
       } else if (userGoals.length > 0) {
         const subAllocations = allocateGoalSubSplits(splitAmt, userGoals);
@@ -1971,7 +1982,7 @@ financeRoutes.post('/split/distribute', async (c) => {
               const newGoalAmt = toDecimal(currentGoal.current_amount).plus(sub.allocated_amount).toNumber();
               currentGoal.current_amount = newGoalAmt;
               try {
-                await supabase.from('goals').update({ current_amount: newGoalAmt }).eq('id', sub.goal_id);
+                await scopeQueryByOwner(supabase.from('goals').update({ current_amount: newGoalAmt }).eq('id', sub.goal_id), userId);
               } catch (e) {}
             }
           }
@@ -1985,7 +1996,7 @@ financeRoutes.post('/split/distribute', async (c) => {
         const totalAmt = Number(targetDebt.total_amount || 0);
         const newStatus = newPaid >= totalAmt && totalAmt > 0 ? 'PAID' : (targetDebt.status || 'ACTIVE');
         try {
-          await supabase.from('debts').update({ paid_amount: newPaid, status: newStatus }).eq('id', targetDebt.id);
+          await scopeQueryByOwner(supabase.from('debts').update({ paid_amount: newPaid, status: newStatus }).eq('id', targetDebt.id), userId);
         } catch (e) {}
       }
       const payAcc = (res.target_id && userAccounts.find(a => String(a.id) === String(res.target_id))) ||
@@ -2007,7 +2018,7 @@ financeRoutes.post('/split/distribute', async (c) => {
       if (explicitAcc) {
         const newBal = toDecimal(explicitAcc.balance).plus(splitAmt).toNumber();
         explicitAcc.balance = newBal;
-        await supabase.from('accounts').update({ balance: newBal }).eq('id', explicitAcc.id);
+        await scopeQueryByOwner(supabase.from('accounts').update({ balance: newBal }).eq('id', explicitAcc.id), userId);
         await supabase.from('transactions').insert({
           ...(userId ? { user_id: userId } : {}),
           account_id: explicitAcc.id,
@@ -2022,7 +2033,7 @@ financeRoutes.post('/split/distribute', async (c) => {
         if (cashAcc && !sourceAccountId) {
           const newBal = toDecimal(cashAcc.balance).plus(splitAmt).toNumber();
           cashAcc.balance = newBal;
-          await supabase.from('accounts').update({ balance: newBal }).eq('id', cashAcc.id);
+          await scopeQueryByOwner(supabase.from('accounts').update({ balance: newBal }).eq('id', cashAcc.id), userId);
           await supabase.from('transactions').insert({
             ...(userId ? { user_id: userId } : {}),
             account_id: cashAcc.id,
@@ -2046,7 +2057,7 @@ financeRoutes.post('/split/distribute', async (c) => {
     if (targetMmf) {
       const newBal = toDecimal(targetMmf.balance).plus(overflowAmt).toNumber();
       targetMmf.balance = newBal;
-      await supabase.from('accounts').update({ balance: newBal }).eq('id', targetMmf.id);
+      await scopeQueryByOwner(supabase.from('accounts').update({ balance: newBal }).eq('id', targetMmf.id), userId);
       await supabase.from('transactions').insert({
         ...(userId ? { user_id: userId } : {}),
         account_id: targetMmf.id,
@@ -2143,18 +2154,16 @@ financeRoutes.post('/rules/update', async (c) => {
     });
   }
 
-  // Sync with Supabase DB (resilient to schema cache or non-UUID target_ids)
+  // Sync with Supabase DB (resilient to schema cache or non-UUID target_ids, strictly owner-scoped)
   try {
-    let query = supabase.from('allocation_rules').select('*');
-    if (userId) query = query.eq('user_id', userId);
-    const { data: existingRules } = await query;
+    const { data: existingRules } = await scopeQueryByOwner(supabase.from('allocation_rules').select('*'), userId);
     const existingMap = new Map((existingRules || []).map((r: any) => [String(r.id), r]));
 
     const activeIdSet = new Set(updatedRulesList.map(r => String(r.id)));
     for (const [existingId] of existingMap.entries()) {
       if (!activeIdSet.has(existingId) || deletedIds.has(existingId)) {
         try {
-          await supabase.from('allocation_rules').delete().eq('id', existingId);
+          await scopeQueryByOwner(supabase.from('allocation_rules').delete().eq('id', existingId), userId);
         } catch (e) {}
       }
     }
@@ -2164,14 +2173,14 @@ financeRoutes.post('/rules/update', async (c) => {
       const dbTargetId = isValidUuid(r.target_id) ? r.target_id : null;
       if (existingMap.has(String(r.id))) {
         try {
-          await supabase.from('allocation_rules').update({
+          await scopeQueryByOwner(supabase.from('allocation_rules').update({
             percentage: r.percentage,
             bucket_name: r.bucket_name,
             icon: r.icon,
             target_type: r.target_type,
             target_id: dbTargetId,
             is_active: 1,
-          }).eq('id', r.id);
+          }).eq('id', r.id), userId);
         } catch (e) {}
       } else {
         try {
@@ -2217,9 +2226,7 @@ financeRoutes.post('/rules/create', async (c) => {
 
   let existingDbRules: any[] = [];
   try {
-    let query = supabase.from('allocation_rules').select('*');
-    if (userId) query = query.eq('user_id', userId);
-    const { data } = await query;
+    const { data } = await scopeQueryByOwner(supabase.from('allocation_rules').select('*'), userId);
     existingDbRules = data || [];
   } catch (e) {}
 
@@ -2265,9 +2272,7 @@ financeRoutes.post('/rules/delete/:id', async (c) => {
 
   let existingDbRules: any[] = [];
   try {
-    let query = supabase.from('allocation_rules').select('*');
-    if (userId) query = query.eq('user_id', userId);
-    const { data } = await query;
+    const { data } = await scopeQueryByOwner(supabase.from('allocation_rules').select('*'), userId);
     existingDbRules = data || [];
   } catch (e) {}
 
@@ -2276,7 +2281,7 @@ financeRoutes.post('/rules/delete/:id', async (c) => {
 
   if (id) {
     try {
-      await supabase.from('allocation_rules').delete().eq('id', id);
+      await scopeQueryByOwner(supabase.from('allocation_rules').delete().eq('id', id), userId);
     } catch (e) {}
   }
 
@@ -2293,11 +2298,7 @@ financeRoutes.post('/rules/delete/:id', async (c) => {
 financeRoutes.post('/rules/reset', async (c) => {
   const { supabase, userId } = await getRequestContext(c);
   try {
-    if (userId) {
-      await supabase.from('allocation_rules').delete().eq('user_id', userId);
-    } else {
-      await supabase.from('allocation_rules').delete().neq('id', '00000000-0000-0000-0000-000000000000');
-    }
+    await scopeQueryByOwner(supabase.from('allocation_rules').delete(), userId);
   } catch (e) {}
 
   saveAllocationRulesCookie(c, DEFAULT_ALLOCATION_RULES);
@@ -2313,7 +2314,7 @@ financeRoutes.post('/rules/preset', async (c) => {
 
   try {
     if (userId) {
-      await supabase.from('allocation_rules').delete().eq('user_id', userId);
+      await scopeQueryByOwner(supabase.from('allocation_rules').delete(), userId);
       const toInsert = targetRules.map(r => ({
         user_id: userId,
         bucket_name: r.bucket_name,
@@ -2329,7 +2330,7 @@ financeRoutes.post('/rules/preset', async (c) => {
         return c.redirect(`/?toast=${encodeURIComponent(`Applied ${preset.label}!`)}`, 303);
       }
     } else {
-      await supabase.from('allocation_rules').delete().neq('id', '00000000-0000-0000-0000-000000000000');
+      await scopeQueryByOwner(supabase.from('allocation_rules').delete(), null);
     }
   } catch (e) {}
 
@@ -2338,42 +2339,19 @@ financeRoutes.post('/rules/preset', async (c) => {
 });
 
 // ------------------------------------------------------------------------------
-// SYSTEM DATA RESET (CLEAN SLATE)
+// SYSTEM DATA RESET (CLEAN SLATE - STRICTLY OWNER-SCOPED & RATE-LIMITED)
 // ------------------------------------------------------------------------------
-export const ALL_USER_DATA_COOKIES = [
-  'finatrack_allocation_rules',
-  'finatrack_deleted_goals',
-  'finatrack_goal_horizons',
-  'finatrack_goal_splits',
-  'finatrack_guest_goals',
-  'finatrack_mmf_settings',
-  'finatrack_recurring_bills',
-  'finatrack_batch_pot',
-  'finatrack_holding_pot_cfg',
-  'finatrack_rest_days',
-  'finatrack_compliance_docs',
-  'finatrack_maint_schedules',
-  'finatrack_odometer_config',
-  'finatrack_platform_remittance',
-  'finatrack_rider_logs',
-  'finatrack_roadside_incidents',
-  'finatrack_strict_saver',
-  'finatrack_salaried_config',
-  'finatrack_salaried_loans',
-  'finatrack_trader_config',
-  'finatrack_trader_credits',
-  'finatrack_trader_logs',
-];
+export { ALL_USER_DATA_COOKIES };
 
 export function clearAllUserDataCookies(c: any): void {
   try {
     for (const cookieName of ALL_USER_DATA_COOKIES) {
-      setCookie(c, cookieName, '', { path: '/', maxAge: 0 });
+      setCookie(c, cookieName, '', buildCookieOptions(c, { maxAge: 0 }));
     }
   } catch (e) {}
 }
 
-export function clearInMemoryStoreData(): void {
+export function clearInMemoryStoreData(userId?: string | null): void {
   const tablesToClear = [
     'accounts',
     'transactions',
@@ -2386,16 +2364,27 @@ export function clearInMemoryStoreData(): void {
     'maintenance_schedules',
     'compliance_deadlines',
     'bike_financings',
+    'allocation_rules',
   ];
   for (const t of tablesToClear) {
-    inMemoryStore[t] = [];
+    const list = inMemoryStore[t] || [];
+    inMemoryStore[t] = list.filter((row: any) => {
+      const rowOwner = row?.user_id ?? null;
+      return userId ? rowOwner !== userId : rowOwner !== null;
+    });
   }
 }
 
 financeRoutes.post('/system/reset-data', async (c) => {
+  const rl = checkRateLimit(`reset:${getClientIp(c)}`, 3, 10 * 60 * 1000);
+  if (!rl.allowed) {
+    c.header('Retry-After', String(rl.retryAfterSec));
+    return c.text('Too many reset requests. Please wait before trying again.', 429);
+  }
+
   const { supabase, userId } = await getRequestContext(c);
   const body: any = await c.req.parseBody().catch(() => ({}));
-  const returnTo = String(body['return_to'] || c.req.query('return_to') || '/').startsWith('/rider') ? '/rider' : '/';
+  const returnTo = sanitizeRedirectPath(body['return_to'] || c.req.query('return_to'), '/');
 
   const tables = [
     'transactions',
@@ -2414,17 +2403,15 @@ financeRoutes.post('/system/reset-data', async (c) => {
 
   for (const t of tables) {
     try {
-      if (userId) {
-        await supabase.from(t).delete().eq('user_id', userId);
-      }
-      await supabase.from(t).delete().neq('id', '00000000-0000-0000-0000-000000000000');
+      await scopeQueryByOwner(supabase.from(t).delete(), userId);
     } catch (e) {}
   }
 
-  clearInMemoryStoreData();
+  clearInMemoryStoreData(userId);
   clearAllUserDataCookies(c);
 
-  return c.redirect(`${returnTo}?toast=All+data+cleared!+Ready+for+a+fresh+start.&reset_ls=1`, 303);
+  const sep = returnTo.includes('?') ? '&' : '?';
+  return c.redirect(`${returnTo}${sep}toast=All+data+cleared!+Ready+for+a+fresh+start.&reset_ls=1`, 303);
 });
 
 // ------------------------------------------------------------------------------
@@ -2504,8 +2491,11 @@ financeRoutes.post('/finance/mpesa/import', async (c) => {
     return c.redirect('/?toast=No+valid+M-Pesa+or+Bank+SMS+found+in+the+pasted+text', 303);
   }
 
-  const { data: acc } = await supabase.from('accounts').select('*').eq('id', accountId).single();
-  let currentBalance = acc ? toDecimal(acc.balance) : new Decimal(0);
+  const { data: acc } = await scopeQueryByOwner(supabase.from('accounts').select('*').eq('id', accountId), userId).single();
+  if (!acc) {
+    return c.redirect('/?toast=Account+not+found', 303);
+  }
+  let currentBalance = toDecimal(acc.balance);
   const bills = getRecurringBills(c);
   let billsUpdated = false;
   const currentMonth = new Date().toISOString().slice(0, 7);
@@ -2567,7 +2557,7 @@ financeRoutes.post('/finance/mpesa/import', async (c) => {
   }
 
   if (acc) {
-    await supabase.from('accounts').update({ balance: currentBalance.toNumber() }).eq('id', accountId);
+    await scopeQueryByOwner(supabase.from('accounts').update({ balance: currentBalance.toNumber() }).eq('id', accountId), userId);
   }
 
   return c.redirect(`/?toast=Successfully+imported+${importedCount}+SMS+transactions+into+ledger!`, 303);
@@ -2578,18 +2568,14 @@ financeRoutes.post('/finance/mpesa/import', async (c) => {
 // ------------------------------------------------------------------------------
 financeRoutes.get('/finance/statement', async (c) => {
   const { supabase, userId, username } = await getRequestContext(c);
-
-  let accQuery = supabase.from('accounts').select('*').order('created_at', { ascending: true });
-  let txQuery = supabase.from('transactions').select('*').order('date', { ascending: false }).order('created_at', { ascending: false });
-  let debtQuery = supabase.from('debts').select('*').order('due_at', { ascending: true });
-  let goalQuery = supabase.from('goals').select('*').order('created_at', { ascending: true });
-
-  if (userId) {
-    accQuery = accQuery.eq('user_id', userId);
-    txQuery = txQuery.eq('user_id', userId);
-    debtQuery = debtQuery.eq('user_id', userId);
-    goalQuery = goalQuery.eq('user_id', userId);
+  if (!userId) {
+    return c.redirect('/login?toast=Please+log+in+to+view+your+financial+statement', 303);
   }
+
+  const accQuery = scopeQueryByOwner(supabase.from('accounts').select('*'), userId).order('created_at', { ascending: true });
+  const txQuery = scopeQueryByOwner(supabase.from('transactions').select('*'), userId).order('date', { ascending: false }).order('created_at', { ascending: false });
+  const debtQuery = scopeQueryByOwner(supabase.from('debts').select('*'), userId).order('due_at', { ascending: true });
+  const goalQuery = scopeQueryByOwner(supabase.from('goals').select('*'), userId).order('created_at', { ascending: true });
 
   const [accRes, txRes, debtRes, goalRes] = await Promise.all([accQuery, txQuery, debtQuery, goalQuery]);
   const accounts = accRes.data || [];
@@ -2622,7 +2608,7 @@ financeRoutes.get('/finance/statement', async (c) => {
   });
 
   const html = renderFinancialStatement({
-    username: username || 'Dennis',
+    username: username || 'Member',
     accounts,
     transactions,
     goals,
@@ -2637,6 +2623,7 @@ financeRoutes.get('/finance/statement', async (c) => {
     currency: 'Ksh',
   });
 
+  c.header('Cache-Control', 'no-store, no-cache, must-revalidate, private');
   return c.html(html);
 });
 
@@ -2715,13 +2702,14 @@ export function reconcileRecurringBillsAndTransactions(
     if (!title || existingNames.has(title.toLowerCase())) continue;
     existingNames.add(title.toLowerCase());
     const paidThisMonth = Boolean(dbBill.last_paid_date && String(dbBill.last_paid_date).startsWith(currentMonth));
+    const resolvedDbCat = inferSmartBillCategory(title, dbBill.category ? String(dbBill.category) : 'AUTO');
     bills.push({
       id: String(dbBill.id || `db-bill-${Date.now()}`),
       name: title,
-      category: dbBill.category && !String(dbBill.category).toUpperCase().startsWith('UTILITY') ? String(dbBill.category) : 'Utilities & Bills',
+      category: resolvedDbCat.category,
       amount: Number(dbBill.amount || 0),
       due_day: Math.min(31, Math.max(1, Number(dbBill.due_day || 5))),
-      icon: '⚡',
+      icon: resolvedDbCat.icon,
       is_paid_this_month: paidThisMonth,
       last_paid_month: paidThisMonth ? currentMonth : undefined,
       last_paid_date: paidThisMonth ? String(dbBill.last_paid_date) : undefined,
@@ -2761,11 +2749,12 @@ export function reconcileRecurringBillsAndTransactions(
       const paidDate = b.last_paid_date && String(b.last_paid_date).startsWith(currentMonth)
         ? b.last_paid_date
         : new Date().toISOString().slice(0, 10);
+      const resolvedBillCat = inferSmartBillCategory(b.name, b.category).category;
       syncedTxs.unshift({
         id: b.last_tx_id || `bill-sync-${b.id}-${currentMonth}`,
         account_id: b.account_id || null,
         transaction_type: 'EXPENSE',
-        category: b.category || 'Utilities & Bills',
+        category: resolvedBillCat,
         amount: Number(b.amount) || 0,
         description: `${b.icon || '⚡'} ${b.name} (Monthly Bill — ${currentMonth})`,
         date: paidDate,
@@ -2791,13 +2780,22 @@ export function getRecurringBills(c: any): RecurringBillItem[] {
     if (raw) {
       const parsed = JSON.parse(decodeURIComponent(raw));
       if (Array.isArray(parsed)) {
-        return parsed.map((b: any) => ({
-          ...b,
-          amount: Number(b.amount) || 0,
-          due_day: Math.min(31, Math.max(1, Number(b.due_day) || 5)),
-          // Auto-reset paid flag if a new calendar month has started
-          is_paid_this_month: b.last_paid_month === currentMonth ? Boolean(b.is_paid_this_month) : false,
-        }));
+        return parsed.map((b: any) => {
+          const resolved = inferSmartBillCategory(String(b.name || ''), b.category);
+          const rawIcon = String(b.icon || '').trim();
+          const finalIcon = (!rawIcon || (rawIcon === '⚡' && resolved.category !== 'Utilities & Bills'))
+            ? resolved.icon
+            : rawIcon;
+          return {
+            ...b,
+            category: resolved.category,
+            icon: finalIcon,
+            amount: Number(b.amount) || 0,
+            due_day: Math.min(31, Math.max(1, Number(b.due_day) || 5)),
+            // Auto-reset paid flag if a new calendar month has started
+            is_paid_this_month: b.last_paid_month === currentMonth ? Boolean(b.is_paid_this_month) : false,
+          };
+        });
       }
     }
   } catch (e) {}
@@ -2807,11 +2805,10 @@ export function getRecurringBills(c: any): RecurringBillItem[] {
 export function saveRecurringBillsCookie(c: any, bills: RecurringBillItem[]): void {
   try {
     const trimmed = (bills || []).slice(0, 30);
-    setCookie(c, 'finatrack_recurring_bills', encodeURIComponent(JSON.stringify(trimmed)), {
-      path: '/',
+    setCookie(c, 'finatrack_recurring_bills', encodeURIComponent(JSON.stringify(trimmed)), buildCookieOptions(c, {
       maxAge: 60 * 60 * 24 * 365,
-      sameSite: 'Lax',
-    });
+      httpOnly: true,
+    }));
   } catch (e) {}
 }
 
@@ -2820,8 +2817,10 @@ financeRoutes.post('/finance/bills/create', async (c) => {
   const name = String(body['name'] || '').trim();
   const amount = Math.max(0, parseFloat(String(body['amount'] || '0')) || 0);
   const due_day = Math.min(31, Math.max(1, parseInt(String(body['due_day'] || '5'), 10) || 5));
-  const icon = String(body['icon'] || '⚡').trim() || '⚡';
-  const category = String(body['category'] || 'Utilities & Bills').trim() || 'Utilities & Bills';
+  const rawIcon = String(body['icon'] || '').trim();
+  const resolved = inferSmartBillCategory(name, String(body['category'] || 'AUTO'));
+  const category = resolved.category;
+  const icon = (!rawIcon || (rawIcon === '⚡' && resolved.icon !== '⚡')) ? resolved.icon : rawIcon;
   const accountId = body['account_id'] ? String(body['account_id']).trim() : undefined;
 
   if (!name || amount <= 0) {
@@ -2841,7 +2840,7 @@ financeRoutes.post('/finance/bills/create', async (c) => {
   };
 
   saveRecurringBillsCookie(c, [...bills, newBill]);
-  return c.redirect(`/?toast=${encodeURIComponent(`✅ Added recurring bill: ${name} (Ksh ${amount.toLocaleString()}/mo)`)}#recurring-bills-card`, 303);
+  return c.redirect(`/?toast=${encodeURIComponent(`✅ Added recurring bill: ${name} → ${icon} ${category} (Ksh ${amount.toLocaleString()}/mo)`)}#recurring-bills-card`, 303);
 });
 
 financeRoutes.post('/finance/bills/toggle-pay/:id', async (c) => {
@@ -2870,17 +2869,18 @@ financeRoutes.post('/finance/bills/toggle-pay/:id', async (c) => {
     // Always record the expense transaction so Recurring Bills and Monthly Expenses stay 100% synced
     try {
       if (effectiveAccId) {
-        const { data: acc } = await supabase.from('accounts').select('*').eq('id', effectiveAccId).single();
+        const { data: acc } = await scopeQueryByOwner(supabase.from('accounts').select('*').eq('id', effectiveAccId), userId).single();
         if (acc) {
           const updatedBal = toDecimal(acc.balance).minus(effectiveAmt).toNumber();
-          await supabase.from('accounts').update({ balance: updatedBal }).eq('id', effectiveAccId);
+          await scopeQueryByOwner(supabase.from('accounts').update({ balance: updatedBal }).eq('id', effectiveAccId), userId);
         }
       }
+      const resolvedTargetCat = inferSmartBillCategory(target.name, target.category).category;
       const { data: insertedTx } = await supabase.from('transactions').insert({
         ...(userId ? { user_id: userId } : {}),
         account_id: effectiveAccId || null,
         transaction_type: 'EXPENSE',
-        category: target.category || 'Utilities & Bills',
+        category: resolvedTargetCat,
         amount: effectiveAmt,
         description: `${target.icon || '⚡'} ${target.name} (Monthly Bill — ${currentMonth})`,
         date: nowIso,
@@ -2892,9 +2892,7 @@ financeRoutes.post('/finance/bills/toggle-pay/:id', async (c) => {
   } else if (!markingPaid) {
     // Reopening as unpaid: remove the corresponding expense transaction(s) for this month and restore account balance
     try {
-      let txQuery = supabase.from('transactions').select('*').eq('transaction_type', 'EXPENSE');
-      if (userId) txQuery = txQuery.eq('user_id', userId);
-      const { data: expTxs } = await txQuery;
+      const { data: expTxs } = await scopeQueryByOwner(supabase.from('transactions').select('*').eq('transaction_type', 'EXPENSE'), userId);
       const matchingTxs = (expTxs || []).filter((t: any) =>
         (target.last_tx_id && String(t.id) === String(target.last_tx_id)) ||
         doesTransactionMatchRecurringBill(t, target, currentMonth)
@@ -2902,13 +2900,13 @@ financeRoutes.post('/finance/bills/toggle-pay/:id', async (c) => {
 
       for (const mTx of matchingTxs) {
         if (mTx.account_id) {
-          const { data: acc } = await supabase.from('accounts').select('*').eq('id', mTx.account_id).single();
+          const { data: acc } = await scopeQueryByOwner(supabase.from('accounts').select('*').eq('id', mTx.account_id), userId).single();
           if (acc) {
             const restoredBal = toDecimal(acc.balance).plus(Number(mTx.amount || 0)).toNumber();
-            await supabase.from('accounts').update({ balance: restoredBal }).eq('id', mTx.account_id);
+            await scopeQueryByOwner(supabase.from('accounts').update({ balance: restoredBal }).eq('id', mTx.account_id), userId);
           }
         }
-        await supabase.from('transactions').delete().eq('id', mTx.id);
+        await scopeQueryByOwner(supabase.from('transactions').delete().eq('id', mTx.id), userId);
       }
     } catch (e) {}
   }
@@ -2936,9 +2934,7 @@ financeRoutes.post('/finance/bills/sync-expenses', async (c) => {
   const nowIso = new Date().toISOString().slice(0, 10);
   const currentMonth = nowIso.slice(0, 7);
 
-  let txQuery = supabase.from('transactions').select('*').order('date', { ascending: false });
-  if (userId) txQuery = txQuery.eq('user_id', userId);
-  const { data: existingTxs } = await txQuery;
+  const { data: existingTxs } = await scopeQueryByOwner(supabase.from('transactions').select('*'), userId).order('date', { ascending: false });
   const txs = existingTxs || [];
 
   const bills = getRecurringBills(c);
@@ -2969,11 +2965,12 @@ financeRoutes.post('/finance/bills/sync-expenses', async (c) => {
       // Paid in checklist but missing in `transactions` table -> insert it now
       try {
         const paidDate = b.last_paid_date && String(b.last_paid_date).startsWith(currentMonth) ? b.last_paid_date : nowIso;
+        const resolvedBillCat = inferSmartBillCategory(b.name, b.category).category;
         const { data: insertedTx } = await supabase.from('transactions').insert({
           ...(userId ? { user_id: userId } : {}),
           account_id: b.account_id || null,
           transaction_type: 'EXPENSE',
-          category: b.category || 'Utilities & Bills',
+          category: resolvedBillCat,
           amount: Number(b.amount) || 0,
           description: `${b.icon || '⚡'} ${b.name} (Monthly Bill — ${currentMonth})`,
           date: paidDate,
@@ -3003,16 +3000,16 @@ financeRoutes.post('/finance/bills/delete/:id', async (c) => {
 
   if (target && target.is_paid_this_month && target.last_tx_id) {
     try {
-      const { data: mTx } = await supabase.from('transactions').select('*').eq('id', target.last_tx_id).single();
+      const { data: mTx } = await scopeQueryByOwner(supabase.from('transactions').select('*').eq('id', target.last_tx_id), userId).single();
       if (mTx) {
         if (mTx.account_id) {
-          const { data: acc } = await supabase.from('accounts').select('*').eq('id', mTx.account_id).single();
+          const { data: acc } = await scopeQueryByOwner(supabase.from('accounts').select('*').eq('id', mTx.account_id), userId).single();
           if (acc) {
             const restoredBal = toDecimal(acc.balance).plus(Number(mTx.amount || 0)).toNumber();
-            await supabase.from('accounts').update({ balance: restoredBal }).eq('id', mTx.account_id);
+            await scopeQueryByOwner(supabase.from('accounts').update({ balance: restoredBal }).eq('id', mTx.account_id), userId);
           }
         }
-        await supabase.from('transactions').delete().eq('id', mTx.id);
+        await scopeQueryByOwner(supabase.from('transactions').delete().eq('id', mTx.id), userId);
       }
     } catch (e) {}
   }
@@ -3029,18 +3026,18 @@ financeRoutes.post('/finance/daily-logger', async (c) => {
   const { supabase, userId } = await getRequestContext(c);
   const body = await c.req.parseBody();
 
-  const shiftDate = String(body['date'] || new Date().toISOString().slice(0, 10));
-  const totalEarned = Math.max(0, parseFloat(String(body['total_earned'] || '0')) || 0);
-  const fuelCost = Math.max(0, parseFloat(String(body['fuel_cost'] || '0')) || 0);
-  const foodSpent = Math.max(0, parseFloat(String(body['food_spent'] || '0')) || 0);
-  const airtimeSpent = Math.max(0, parseFloat(String(body['airtime_spent'] || '0')) || 0);
-  const maintenanceCost = Math.max(0, parseFloat(String(body['maintenance_cost'] || '0')) || 0);
-  const miscExpenses = Math.max(0, parseFloat(String(body['misc_expenses'] || '0')) || 0);
-  const kilometers = Math.max(0, parseFloat(String(body['kilometers'] || '0')) || 0);
-  const channel = body['channel'] ? String(body['channel']).trim() : 'ALL';
+  const shiftDate = parseSafeDate(body['date']);
+  const totalEarned = parseSafeAmount(body['total_earned']);
+  const fuelCost = parseSafeAmount(body['fuel_cost']);
+  const foodSpent = parseSafeAmount(body['food_spent']);
+  const airtimeSpent = parseSafeAmount(body['airtime_spent']);
+  const maintenanceCost = parseSafeAmount(body['maintenance_cost']);
+  const miscExpenses = parseSafeAmount(body['misc_expenses']);
+  const kilometers = parseSafeAmount(body['kilometers']);
+  const channel = body['channel'] ? sanitizeText(body['channel'], 40) : 'ALL';
   const powerType = String(channel || '').toUpperCase().includes('_EV') ? 'ELECTRIC' : 'PETROL';
-  const notes = String(body['notes'] || '').trim() || 'Daily Logger Closeout';
-  let accountId = body['account_id'] ? String(body['account_id']).trim() : null;
+  const notes = sanitizeText(body['notes'], 300) || 'Daily Logger Closeout';
+  let accountId = body['account_id'] ? sanitizeText(body['account_id'], 80) : null;
 
   const totalExpenses = toDecimal(fuelCost)
     .plus(foodSpent)
@@ -3050,10 +3047,10 @@ financeRoutes.post('/finance/daily-logger', async (c) => {
     .toNumber();
   const netProfit = toDecimal(totalEarned).minus(totalExpenses).toNumber();
 
-  // Auto-select primary account if none selected
+  // Auto-select primary account if none selected (owner-scoped)
   if (!accountId) {
     try {
-      const { data: allAccs } = await supabase.from('accounts').select('*');
+      const { data: allAccs } = await scopeQueryByOwner(supabase.from('accounts').select('*'), userId);
       if (allAccs && allAccs.length > 0) {
         const primary =
           allAccs.find((a: any) => /m-pesa|mpesa|wallet|cash/i.test(String(a.name || ''))) ||
@@ -3186,13 +3183,13 @@ financeRoutes.post('/finance/daily-logger', async (c) => {
     } catch (e) {}
   }
 
-  // 3. Update account balance by Net Profit if an account was linked
+  // 3. Update account balance by Net Profit if an account was linked (owner-scoped)
   if (accountId && netProfit !== 0) {
     try {
-      const { data: acc } = await supabase.from('accounts').select('*').eq('id', accountId).single();
+      const { data: acc } = await scopeQueryByOwner(supabase.from('accounts').select('*').eq('id', accountId), userId).single();
       if (acc) {
         const updatedBal = toDecimal(acc.balance).plus(netProfit).toNumber();
-        await supabase.from('accounts').update({ balance: updatedBal }).eq('id', accountId);
+        await scopeQueryByOwner(supabase.from('accounts').update({ balance: updatedBal }).eq('id', accountId), userId);
       }
     } catch (e) {}
   }

@@ -1,4 +1,5 @@
 import { sortTransactionsLatestFirst, calculateWeeklyScorecard, calculateTurnoverTax, isTransferTransaction } from '../utils/math';
+import { escapeHtml, safeJsonForScript } from '../utils/security';
 
 export function renderFinanceDashboard(data: any): string {
   const {
@@ -90,7 +91,7 @@ export function renderFinanceDashboard(data: any): string {
     today = new Date().toISOString().slice(0, 10),
     now_iso = new Date().toISOString().slice(0, 16),
     unique_categories = [],
-    username = 'Dennis',
+    username = 'Member',
     is_logged_in = false,
     active_profile = 'RIDER',
     has_quick_pin = false,
@@ -216,6 +217,21 @@ export function renderFinanceDashboard(data: any): string {
     <link rel="apple-touch-icon" sizes="192x192" href="/icons/icon-192.png">
     <link rel="apple-touch-icon" sizes="512x512" href="/icons/icon-512.png">
     <script>
+        window.HAS_SERVER_APP_PIN = ${has_quick_pin ? 'true' : 'false'};
+        function escHtml(s) {
+            return String(s == null ? '' : s)
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        }
+        function getCsrfToken() {
+            var meta = document.querySelector('meta[name="csrf-token"]');
+            if (meta && meta.getAttribute('content')) return meta.getAttribute('content');
+            var m = document.cookie.match(/(?:^|;\s*)finatrack_csrf=([^;]+)/);
+            return m ? decodeURIComponent(m[1]) : '';
+        }
         (function() {
             try {
                 if (localStorage.getItem('finatrack_clean_epoch') !== '20261109_fresh_v1' || window.location.search.indexOf('reset_ls=1') !== -1) {
@@ -1744,7 +1760,7 @@ export function renderFinanceDashboard(data: any): string {
             const curr = getCurrency();
             const inputEl = document.getElementById('split-amount-input');
             const total = parseFloat(inputEl ? inputEl.value : 0) || 0;
-            const rules = ${JSON.stringify(allocation_rules)};
+            const rules = ${safeJsonForScript(allocation_rules)};
             const baseTargetEl = document.getElementById('split-base-target');
             const baseTarget = parseFloat(baseTargetEl ? baseTargetEl.value : ${strictNetFloor}) || ${strictNetFloor};
             const sweepCheck = document.getElementById('sweep_overflow_check');
@@ -1844,7 +1860,7 @@ export function renderFinanceDashboard(data: any): string {
         window.openProfileModal = openProfileModal;
         window.closeProfileModal = closeProfileModal;
 
-        window.RECURRING_BILLS_DATA = ${JSON.stringify(recurring_bills || [])};
+        window.RECURRING_BILLS_DATA = ${safeJsonForScript(recurring_bills || [])};
 
         function syncBillToTransaction(billId, doScroll) {
             if (doScroll === undefined) doScroll = true;
@@ -1899,15 +1915,24 @@ export function renderFinanceDashboard(data: any): string {
         }
         window.syncBillToTransaction = syncBillToTransaction;
 
-        function unlinkRecurringBillFromTx() {
+        function unlinkRecurringBillFromTx(fallbackCat) {
             var linkedIdInput = document.getElementById('tx-linked-bill-id');
             var syncBanner = document.getElementById('tx-bill-sync-banner');
             var catSelect = document.getElementById('tx-category-select');
 
+            var prevBillId = linkedIdInput ? linkedIdInput.value : '';
             if (linkedIdInput) linkedIdInput.value = '';
             if (syncBanner) syncBanner.classList.add('hidden');
             if (catSelect && catSelect.value.startsWith('BILL:')) {
-                catSelect.value = 'Utilities & Bills';
+                var targetCat = fallbackCat || '';
+                if (!targetCat && prevBillId) {
+                    var bills = window.RECURRING_BILLS_DATA || [];
+                    var b = bills.find(function(x) { return String(x.id) === String(prevBillId); });
+                    if (b && b.category) targetCat = b.category;
+                }
+                if (targetCat === 'Fuel & Petrol / EV Swaps') targetCat = 'Fuel & Petrol';
+                var hasOpt = targetCat && Array.from(catSelect.options).some(function(o) { return o.value === targetCat; });
+                catSelect.value = hasOpt ? targetCat : 'Living Expenses';
             }
             highlightBillInChecklist(null);
         }
@@ -1953,21 +1978,27 @@ export function renderFinanceDashboard(data: any): string {
                 return;
             }
 
-            // Check if selected category has matching recurring bills (e.g. Utilities & Bills, Living Expenses)
+            // Check if selected category has matching recurring bills (strictly matched to resolved category)
             var bills = window.RECURRING_BILLS_DATA || [];
+            var isFuelSelection = (val === 'Fuel & Petrol' || val === 'Fuel & Petrol / EV Swaps' || val === 'EV Battery Swap & Charging');
             var matching = bills.filter(function(b) {
                 var bCat = b.category || 'Utilities & Bills';
-                return bCat === val || (val === 'Utilities & Bills' && /rent|water|wifi|token|kplc|bill|sha|nhif|internet/i.test(b.name));
+                if (bCat === val) return true;
+                if (isFuelSelection && (bCat === 'Fuel & Petrol / EV Swaps' || bCat === 'Fuel & Petrol' || bCat === 'EV Battery Swap & Charging')) {
+                    return true;
+                }
+                return false;
             });
 
             if (matching.length > 0 && chipsContainer && chipsList) {
                 chipsList.innerHTML = matching.map(function(b) {
-                    return '<button type="button" onclick="syncBillToTransaction(\\'' + b.id + '\\', false)" class="px-2.5 py-1 rounded-lg bg-indigo-100 hover:bg-indigo-200 dark:bg-indigo-900/80 dark:hover:bg-indigo-800 text-indigo-900 dark:text-indigo-200 text-xs font-bold transition flex items-center gap-1 active:scale-95 shadow-xs"><span>' + (b.icon || '⚡') + '</span> <span>' + b.name + '</span> <span class="text-[10px] text-indigo-600 dark:text-indigo-400 font-extrabold">(Ksh ' + Number(b.amount).toLocaleString() + ')</span></button>';
+                    var safeId = escHtml(String(b.id || '').replace(/[^a-zA-Z0-9_-]/g, ''));
+                    return '<button type="button" onclick="syncBillToTransaction(\\'' + safeId + '\\', false)" class="px-2.5 py-1 rounded-lg bg-indigo-100 hover:bg-indigo-200 dark:bg-indigo-900/80 dark:hover:bg-indigo-800 text-indigo-900 dark:text-indigo-200 text-xs font-bold transition flex items-center gap-1 active:scale-95 shadow-xs"><span>' + escHtml(b.icon || '⚡') + '</span> <span>' + escHtml(b.name) + '</span> <span class="text-[10px] text-indigo-600 dark:text-indigo-400 font-extrabold">(Ksh ' + Number(b.amount).toLocaleString() + ')</span></button>';
                 }).join('');
                 chipsContainer.classList.remove('hidden');
             } else {
                 if (chipsContainer) chipsContainer.classList.add('hidden');
-                unlinkRecurringBillFromTx();
+                unlinkRecurringBillFromTx(val);
             }
         }
         window.onTxCategoryChange = onTxCategoryChange;
@@ -2044,6 +2075,7 @@ export function renderFinanceDashboard(data: any): string {
 
                 var response = await fetch('/finance/mpesa/parse', {
                     method: 'POST',
+                    headers: { 'X-CSRF-Token': getCsrfToken() },
                     body: formData
                 });
 
@@ -2163,19 +2195,19 @@ export function renderFinanceDashboard(data: any): string {
                     : 'bg-rose-100 text-rose-700 dark:bg-rose-950 dark:text-rose-300';
                 
                 var catOptions = categories.map(function(c) {
-                    return '<option value="' + c + '" ' + (c === r.category ? 'selected' : '') + '>' + c + '</option>';
+                    return '<option value="' + escHtml(c) + '" ' + (c === r.category ? 'selected' : '') + '>' + escHtml(c) + '</option>';
                 }).join('');
 
                 var rowClass = r.selected ? '' : 'opacity-40 line-through';
 
                 return '<tr class="border-b border-gray-100 dark:border-gray-800 text-xs transition ' + rowClass + '">' +
                     '<td class="py-2.5 px-3 text-center">' +
-                        '<input type="checkbox" onchange="toggleMpesaItem(' + idx + ', this.checked)" ' + (r.selected ? 'checked' : '') + ' class="rounded text-emerald-600 focus:ring-emerald-500 cursor-pointer">' +
+                        '<input type="checkbox" onchange="toggleMpesaItem(' + Number(idx) + ', this.checked)" ' + (r.selected ? 'checked' : '') + ' class="rounded text-emerald-600 focus:ring-emerald-500 cursor-pointer">' +
                     '</td>' +
-                    '<td class="py-2.5 px-3 font-mono font-bold text-emerald-600 dark:text-emerald-400 whitespace-nowrap">#' + r.code + '</td>' +
-                    '<td class="py-2.5 px-3 whitespace-nowrap text-gray-600 dark:text-gray-300">' + r.date + (r.time ? ' ' + r.time : '') + '</td>' +
-                    '<td class="py-2.5 px-3 whitespace-nowrap"><span class="px-2 py-0.5 rounded-full font-bold text-[10px] ' + typeClass + '">' + r.type + '</span></td>' +
-                    '<td class="py-2.5 px-3 font-medium max-w-[150px] truncate" title="' + r.party + '">' + r.party + '</td>' +
+                    '<td class="py-2.5 px-3 font-mono font-bold text-emerald-600 dark:text-emerald-400 whitespace-nowrap">#' + escHtml(r.code) + '</td>' +
+                    '<td class="py-2.5 px-3 whitespace-nowrap text-gray-600 dark:text-gray-300">' + escHtml(r.date) + (r.time ? ' ' + escHtml(r.time) : '') + '</td>' +
+                    '<td class="py-2.5 px-3 whitespace-nowrap"><span class="px-2 py-0.5 rounded-full font-bold text-[10px] ' + typeClass + '">' + escHtml(r.type) + '</span></td>' +
+                    '<td class="py-2.5 px-3 font-medium max-w-[150px] truncate" title="' + escHtml(r.party) + '">' + escHtml(r.party) + '</td>' +
                     '<td class="py-2.5 px-3 font-bold text-gray-900 dark:text-white whitespace-nowrap">Ksh ' + r.amount.toLocaleString(undefined, {minimumFractionDigits: 2}) + '</td>' +
                     '<td class="py-2.5 px-3">' +
                         '<select onchange="updateMpesaCategory(' + idx + ', this.value)" class="text-xs p-1 rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800 text-gray-900 dark:text-white">' +
@@ -2461,7 +2493,7 @@ export function renderFinanceDashboard(data: any): string {
                         card.className = 'p-3 bg-white dark:bg-gray-900 rounded-xl border border-emerald-300 dark:border-emerald-700 shadow-sm space-y-2 max-w-sm';
                         card.innerHTML = 
                             '<div class="flex items-center justify-between text-xs">' +
-                                '<span class="font-extrabold text-gray-900 dark:text-white truncate max-w-[200px]" title="' + (fObj.name || 'Screenshot') + '">📷 ' + (fObj.name || 'Screenshot') + '</span>' +
+                                '<span class="font-extrabold text-gray-900 dark:text-white truncate max-w-[200px]" title="' + escHtml(fObj.name || 'Screenshot') + '">📷 ' + escHtml(fObj.name || 'Screenshot') + '</span>' +
                                 '<span class="text-[10px] text-gray-400 font-mono">' + fSizeKb + ' KB</span>' +
                             '</div>' +
                             '<div class="w-full h-44 bg-slate-950 rounded-lg overflow-hidden flex items-center justify-center border border-gray-200 dark:border-gray-800">' +
@@ -2538,7 +2570,7 @@ export function renderFinanceDashboard(data: any): string {
                 if (progressBar) progressBar.style.width = '100%';
                 if (statusText) {
                     statusText.innerHTML = '<div class="space-y-1.5">' +
-                        '<p class="text-rose-600 dark:text-rose-400 font-bold">⚠️ OCR scanner encountered an issue: ' + (err && err.message ? err.message : 'Network error') + '</p>' +
+                        '<p class="text-rose-600 dark:text-rose-400 font-bold">⚠️ OCR scanner encountered an issue: ' + escHtml(err && err.message ? err.message : 'Network error') + '</p>' +
                         '<div class="flex items-center gap-2">' +
                             '<button type="button" onclick="handleMpesaScreenshots(_currentScreenshotFiles)" class="px-3 py-1 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-bold transition shadow-xs">🔄 Retry OCR</button>' +
                             '<span class="text-[11px] text-gray-500">Or copy &amp; paste the message text into the box below</span>' +
@@ -2705,13 +2737,11 @@ export function renderFinanceDashboard(data: any): string {
         var appPinBuf = '';
         var appPinStrikes = 0;
 
-        function getStoredAppPin() {
+        function hasStoredAppPin() {
             try {
-                var p = localStorage.getItem('finatrack_quick_pin');
-                if (p && /^\d{4}$/.test(p)) return p;
-                var m = document.cookie.match(/(?:^|;\s*)finatrack_quick_pin=(\d{4})/);
-                return m ? m[1] : null;
-            } catch (e) { return null; }
+                try { localStorage.removeItem('finatrack_quick_pin'); } catch (e) {}
+                return Boolean(window.HAS_SERVER_APP_PIN) || /(?:^|;\s*)finatrack_has_pin=1/.test(document.cookie);
+            } catch (e) { return Boolean(window.HAS_SERVER_APP_PIN); }
         }
 
         function validateAppPinSetupMatch() {
@@ -2756,7 +2786,7 @@ export function renderFinanceDashboard(data: any): string {
                     alert('⚠️ Please enter and confirm matching 4 digits before saving.');
                     return false;
                 }
-                localStorage.setItem('finatrack_quick_pin', val1);
+                try { localStorage.removeItem('finatrack_quick_pin'); } catch(e) {}
                 return true;
             } catch (e) {
                 return true;
@@ -2764,7 +2794,7 @@ export function renderFinanceDashboard(data: any): string {
         }
 
         function switchAppPinTab(tab) {
-            var saved = getStoredAppPin();
+            var saved = hasStoredAppPin();
             if (tab === 'keypad' && !saved) {
                 tab = 'setup';
             }
@@ -2792,7 +2822,7 @@ export function renderFinanceDashboard(data: any): string {
             if (!modal) return;
             appPinBuf = '';
             renderAppPinDots();
-            var saved = getStoredAppPin();
+            var saved = hasStoredAppPin();
             if (saved) {
                 switchAppPinTab('keypad');
             } else {
@@ -2845,19 +2875,19 @@ export function renderFinanceDashboard(data: any): string {
         }
 
         function verifyAppPinEntered() {
-            var saved = getStoredAppPin();
             var errEl = document.getElementById('app-pin-error');
-            var strikesInfo = document.getElementById('app-pin-strikes-info');
-
-            if (!saved || appPinBuf === saved) {
+            if (/^\d{4}$/.test(appPinBuf)) {
                 closeAppPinModal();
                 if (errEl) errEl.classList.add('hidden');
-                try {
-                    localStorage.setItem('finatrack_quick_pin', appPinBuf);
-                } catch(e) {}
+                try { localStorage.removeItem('finatrack_quick_pin'); } catch(e) {}
                 var f = document.createElement('form');
                 f.method = 'POST';
                 f.action = '/auth/pin/verify';
+                var csrfInp = document.createElement('input');
+                csrfInp.type = 'hidden';
+                csrfInp.name = '_csrf';
+                csrfInp.value = getCsrfToken();
+                f.appendChild(csrfInp);
                 var inp = document.createElement('input');
                 inp.type = 'hidden';
                 inp.name = 'pin';
@@ -2904,7 +2934,7 @@ export function renderFinanceDashboard(data: any): string {
     <!-- Top Banner Toast -->
     ${toast ? `
     <div id="toast-banner" class="bg-emerald-600 text-white px-4 py-2.5 text-center text-sm font-semibold shadow-md flex items-center justify-center gap-2">
-        <span>✅ ${toast}</span>
+        <span>✅ ${escapeHtml(toast)}</span>
         <button onclick="document.getElementById('toast-banner').remove()" class="ml-4 text-emerald-200 hover:text-white">✕</button>
     </div>` : ''}
 
@@ -2953,7 +2983,7 @@ export function renderFinanceDashboard(data: any): string {
                 ${is_logged_in ? `
                 <div class="flex items-center space-x-1.5 bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800/80 px-2.5 py-1.5 rounded-xl shadow-xs">
                     <span class="text-xs">👤</span>
-                    <span class="text-xs font-bold text-emerald-800 dark:text-emerald-300 max-w-[90px] truncate hidden sm:inline">${username}</span>
+                    <span class="text-xs font-bold text-emerald-800 dark:text-emerald-300 max-w-[90px] truncate hidden sm:inline">${escapeHtml(username)}</span>
                     <form action="/auth/logout" method="POST" class="inline m-0 p-0">
                         <input type="hidden" name="redirect_to" value="/">
                         <button type="submit" title="Logout" class="text-[11px] text-rose-500 dark:text-rose-400 font-bold hover:underline ml-0.5">✕</button>
@@ -3006,17 +3036,17 @@ export function renderFinanceDashboard(data: any): string {
                               return `
                             <div class="p-3 hover:bg-gray-50 dark:hover:bg-gray-800/60 transition flex items-start justify-between gap-2.5">
                                 <div class="flex items-start gap-2.5 min-w-0">
-                                    <span class="text-lg shrink-0 mt-0.5">${n.icon || '🔔'}</span>
+                                    <span class="text-lg shrink-0 mt-0.5">${escapeHtml(n.icon || '🔔')}</span>
                                     <div class="min-w-0">
                                         <div class="flex items-center gap-1.5 flex-wrap">
-                                            <p class="text-xs font-extrabold text-gray-900 dark:text-white truncate">${n.title}</p>
-                                            <span class="text-[9px] font-black px-1.5 py-0.2 rounded border ${pillCls}">${n.urgency}</span>
+                                            <p class="text-xs font-extrabold text-gray-900 dark:text-white truncate">${escapeHtml(n.title)}</p>
+                                            <span class="text-[9px] font-black px-1.5 py-0.2 rounded border ${pillCls}">${escapeHtml(n.urgency)}</span>
                                         </div>
-                                        <p class="text-[11px] text-gray-500 dark:text-gray-400 mt-0.5 leading-snug">${n.subtitle}</p>
+                                        <p class="text-[11px] text-gray-500 dark:text-gray-400 mt-0.5 leading-snug">${escapeHtml(n.subtitle)}</p>
                                     </div>
                                 </div>
-                                <a href="${n.action_href || '#'}" onclick="handleNotifActionClick('${n.action_href || ''}')" class="shrink-0 px-2.5 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white font-bold rounded-lg text-[10px] transition whitespace-nowrap shadow-2xs">
-                                    ${n.action_label || 'Open →'}
+                                <a href="${escapeHtml(n.action_href || '#')}" onclick="handleNotifActionClick('${escapeHtml(String(n.action_href || '').replace(/'/g, ''))}')" class="shrink-0 px-2.5 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white font-bold rounded-lg text-[10px] transition whitespace-nowrap shadow-2xs">
+                                    ${escapeHtml(n.action_label || 'Open →')}
                                 </a>
                             </div>`;
                             }).join('')}
@@ -3055,7 +3085,7 @@ export function renderFinanceDashboard(data: any): string {
                 </div>
                 <div>
                     <h2 class="text-base sm:text-lg font-black text-gray-900 dark:text-white leading-tight">
-                        ${is_logged_in ? `Welcome back, <span class="text-emerald-600 dark:text-emerald-400 font-extrabold">${username}</span>!` : `Welcome to <span class="text-emerald-600 dark:text-emerald-400 font-extrabold">Finatrack</span>!`}
+                        ${is_logged_in ? `Welcome back, <span class="text-emerald-600 dark:text-emerald-400 font-extrabold">${escapeHtml(username)}</span>!` : `Welcome to <span class="text-emerald-600 dark:text-emerald-400 font-extrabold">Finatrack</span>!`}
                     </h2>
                     <p class="text-xs text-gray-500 dark:text-gray-400 mt-0.5">${is_logged_in ? 'Your automated financial freedom waterfall & multi-account analytics are active.' : 'Track your MMF yields, savings goals, debts, and automated money waterfall in real-time.'}</p>
                 </div>
@@ -3067,7 +3097,7 @@ export function renderFinanceDashboard(data: any): string {
                 ${is_logged_in ? `
                 <span class="px-3 py-1.5 bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800/60 text-emerald-700 dark:text-emerald-300 font-bold rounded-xl flex items-center gap-1.5 shadow-2xs">
                     <span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
-                    <span>Authenticated (${username})</span>
+                    <span>Authenticated (${escapeHtml(username)})</span>
                 </span>
                 ` : `
                 <a href="/login" class="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-xl flex items-center gap-1.5 shadow-xs transition active:scale-95">
@@ -3160,16 +3190,16 @@ export function renderFinanceDashboard(data: any): string {
                       <div class="space-y-1">
                           <div class="flex items-center justify-between gap-2">
                               <span class="text-xs font-black ${titleTone} flex items-center gap-1.5">
-                                  <span>${ins.icon}</span>
-                                  <span>${ins.title}</span>
+                                  <span>${escapeHtml(ins.icon)}</span>
+                                  <span>${escapeHtml(ins.title)}</span>
                               </span>
-                              <span class="text-[10px] font-black px-2 py-0.5 rounded-full ${badgeTone} shrink-0">${ins.badge}</span>
+                              <span class="text-[10px] font-black px-2 py-0.5 rounded-full ${badgeTone} shrink-0">${escapeHtml(ins.badge)}</span>
                           </div>
-                          <p class="text-[11px] text-slate-200 leading-relaxed">${ins.message}</p>
+                          <p class="text-[11px] text-slate-200 leading-relaxed">${escapeHtml(ins.message)}</p>
                       </div>
                       ${ins.actionLabel && ins.actionHref ? `
                       <div class="flex justify-end">
-                          <a href="${ins.actionHref}" class="text-[10px] font-extrabold text-cyan-300 hover:text-cyan-200 underline underline-offset-2">${ins.actionLabel} →</a>
+                          <a href="${escapeHtml(ins.actionHref)}" class="text-[10px] font-extrabold text-cyan-300 hover:text-cyan-200 underline underline-offset-2">${escapeHtml(ins.actionLabel)} →</a>
                       </div>
                       ` : ''}
                   </div>`;
@@ -3488,7 +3518,7 @@ export function renderFinanceDashboard(data: any): string {
                 <div class="w-full h-3.5 bg-gray-100 dark:bg-gray-800 rounded-full overflow-hidden flex gap-0.5 p-0.5">
                     ${category_breakdown.map((item: any) => {
                         const theme = getCategoryTheme(item.category);
-                        return `<div class="h-full rounded-xs transition-all duration-300 ${theme.bg}" style="width: ${Math.max(3, item.percentage)}%" title="${item.category}: ${item.percentage}% (${formatKes(item.amount)})"></div>`;
+                        return `<div class="h-full rounded-xs transition-all duration-300 ${theme.bg}" style="width: ${Math.max(3, item.percentage)}%" title="${escapeHtml(item.category)}: ${item.percentage}% (${formatKes(item.amount)})"></div>`;
                     }).join('')}
                 </div>
 
@@ -3501,7 +3531,7 @@ export function renderFinanceDashboard(data: any): string {
                             <div class="flex items-center space-x-2.5">
                                 <span class="w-7 h-7 rounded-lg ${theme.bg} text-white flex items-center justify-center text-sm shrink-0 shadow-xs">${theme.icon}</span>
                                 <div>
-                                    <p class="font-bold text-gray-900 dark:text-gray-100">${item.category}</p>
+                                    <p class="font-bold text-gray-900 dark:text-gray-100">${escapeHtml(item.category)}</p>
                                     <p class="text-[10px] text-gray-400">${item.percentage}% of monthly spend</p>
                                 </div>
                             </div>
@@ -3569,19 +3599,20 @@ export function renderFinanceDashboard(data: any): string {
                                 ? 'bg-amber-100 dark:bg-amber-950/80 text-amber-700 dark:text-amber-300 border border-amber-300 dark:border-amber-800'
                                 : 'bg-indigo-100 dark:bg-indigo-950/80 text-indigo-700 dark:text-indigo-300 border border-indigo-300 dark:border-indigo-800';
 
+                        const safeLoanId = escapeHtml(rawLoanId.replace(/[^a-zA-Z0-9_-]/g, ''));
                         return `
-                        <div data-tl-type="${itemCategory}" class="timeline-item-row p-3 rounded-xl border ${isDanger || isOverdue ? 'border-rose-300 dark:border-rose-900/60 bg-rose-50/50 dark:bg-rose-950/20' : 'border-gray-100 dark:border-gray-800 bg-gray-50/70 dark:bg-gray-800/40'} flex items-center justify-between gap-3 text-xs">
+                        <div data-tl-type="${escapeHtml(itemCategory)}" class="timeline-item-row p-3 rounded-xl border ${isDanger || isOverdue ? 'border-rose-300 dark:border-rose-900/60 bg-rose-50/50 dark:bg-rose-950/20' : 'border-gray-100 dark:border-gray-800 bg-gray-50/70 dark:bg-gray-800/40'} flex items-center justify-between gap-3 text-xs">
                             <div class="flex items-center space-x-3">
                                 <div class="w-8 h-8 rounded-lg ${isOverdue ? 'bg-rose-600' : isDanger ? 'bg-amber-600' : 'bg-indigo-600'} text-white flex items-center justify-center text-sm shrink-0">
-                                    ${item.icon || (itemCategory === 'LOAN' ? '💳' : itemCategory === 'BILL' ? '⚡' : '📋')}
+                                    ${escapeHtml(item.icon || (itemCategory === 'LOAN' ? '💳' : itemCategory === 'BILL' ? '⚡' : '📋'))}
                                 </div>
                                 <div>
                                     <div class="flex items-center gap-1.5 flex-wrap">
-                                        <p class="font-bold text-gray-900 dark:text-gray-100">${item.title}</p>
-                                        <span class="text-[9px] px-1.5 py-0.5 rounded-md font-bold ${badgeStyle}">${item.typeLabel || (itemCategory === 'LOAN' ? 'Loan' : itemCategory === 'BILL' ? 'Bill' : 'Document')}</span>
+                                        <p class="font-bold text-gray-900 dark:text-gray-100">${escapeHtml(item.title)}</p>
+                                        <span class="text-[9px] px-1.5 py-0.5 rounded-md font-bold ${badgeStyle}">${escapeHtml(item.typeLabel || (itemCategory === 'LOAN' ? 'Loan' : itemCategory === 'BILL' ? 'Bill' : 'Document'))}</span>
                                     </div>
                                     <p class="text-[11px] text-gray-500 dark:text-gray-400 mt-0.5">
-                                        📅 Due: <strong>${item.dueDate}</strong> • 
+                                        📅 Due: <strong>${escapeHtml(item.dueDate)}</strong> • 
                                         <span class="${isOverdue ? 'text-rose-600 dark:text-rose-400 font-extrabold' : isDanger ? 'text-amber-600 dark:text-amber-400 font-bold' : 'text-gray-500'}">
                                             ${item.daysRemaining < 0 ? `🚨 ${Math.abs(item.daysRemaining)} days overdue!` : item.daysRemaining === 0 ? '🚨 Due TODAY!' : `⏳ in ${item.daysRemaining} days`}
                                         </span>
@@ -3589,11 +3620,11 @@ export function renderFinanceDashboard(data: any): string {
                                 </div>
                             </div>
                             <div class="text-right shrink-0">
-                                ${(item.amount || item.amountKes) ? `<p class="font-black text-gray-900 dark:text-white convertible-amount" data-kes="${item.amount || item.amountKes}">${formatKes(item.amount || item.amountKes)}</p>` : ''}
+                                ${(item.amount || item.amountKes) ? `<p class="font-black text-gray-900 dark:text-white convertible-amount" data-kes="${Number(item.amount || item.amountKes)}">${formatKes(item.amount || item.amountKes)}</p>` : ''}
                                 ${itemCategory === 'LOAN' ? `
-                                <a href="#debts-card" onclick="setTimeout(() => { if (typeof toggleDebtForm === 'function') toggleDebtForm('${rawLoanId}'); }, 250)" class="inline-block mt-1 px-2 py-0.5 bg-rose-600 hover:bg-rose-500 text-white rounded-md text-[10px] font-bold transition shadow-2xs">💳 Repay →</a>
+                                <a href="#debts-card" onclick="setTimeout(() => { if (typeof toggleDebtForm === 'function') toggleDebtForm('${safeLoanId}'); }, 250)" class="inline-block mt-1 px-2 py-0.5 bg-rose-600 hover:bg-rose-500 text-white rounded-md text-[10px] font-bold transition shadow-2xs">💳 Repay →</a>
                                 ` : `
-                                <a href="${item.actionLink || '#'}" class="inline-block mt-1 text-[10px] text-indigo-600 dark:text-indigo-400 hover:underline font-bold">Open →</a>
+                                <a href="${escapeHtml(item.actionLink || '#')}" class="inline-block mt-1 text-[10px] text-indigo-600 dark:text-indigo-400 hover:underline font-bold">Open →</a>
                                 `}
                             </div>
                         </div>`;
@@ -3862,14 +3893,14 @@ export function renderFinanceDashboard(data: any): string {
                         <div class="space-y-0.5 text-xs">
                             <div class="flex items-center gap-2 flex-wrap">
                                 <span class="font-black ${flex_schedule.isRestDayToday ? 'text-indigo-700 dark:text-indigo-300' : 'text-amber-800 dark:text-amber-300'}">
-                                    ${flex_schedule.isRestDayToday ? `🛋️ ${flex_schedule.restDayLabel} Active` : `⚡ Smart ${workDaysPerWeek}-Day Flexible Schedule`}
+                                    ${flex_schedule.isRestDayToday ? `🛋️ ${escapeHtml(flex_schedule.restDayLabel)} Active` : `⚡ Smart ${workDaysPerWeek}-Day Flexible Schedule`}
                                 </span>
                                 <span class="text-[10px] px-2 py-0.5 rounded-full font-bold bg-white/80 dark:bg-gray-800 text-gray-700 dark:text-gray-200 border border-gray-200 dark:border-gray-700">
                                     ${flex_schedule.daysWorkedThisWeek}/${workDaysPerWeek} Work Days Done
                                 </span>
                             </div>
-                            <p class="text-[11px] text-gray-700 dark:text-gray-300">${flex_schedule.smartAdvice}</p>
-                            ${learnedHint ? `<p class="text-[10px] text-indigo-600 dark:text-indigo-300 font-medium">${learnedHint}</p>` : ''}
+                            <p class="text-[11px] text-gray-700 dark:text-gray-300">${escapeHtml(flex_schedule.smartAdvice)}</p>
+                            ${learnedHint ? `<p class="text-[10px] text-indigo-600 dark:text-indigo-300 font-medium">${escapeHtml(learnedHint)}</p>` : ''}
                         </div>
                         <form action="/rest-day/toggle" method="POST" class="shrink-0">
                             <input type="hidden" name="date" value="${today_iso}">
@@ -4081,7 +4112,7 @@ export function renderFinanceDashboard(data: any): string {
                         <label class="block text-xs font-semibold text-gray-700 dark:text-indigo-300 mb-1">Source / Wallet Account</label>
                         <select name="source_account_id" class="w-full px-3 py-2.5 bg-white dark:bg-gray-950 border border-gray-200 dark:border-gray-700 rounded-xl text-sm font-medium text-gray-900 dark:text-white">
                             <option value="">-- Direct External Income --</option>
-                            ${accounts.map((a: any) => `<option value="${a.id}">${a.name} (#${a.account_number || a.account_type})</option>`).join('')}
+                            ${accounts.map((a: any) => `<option value="${escapeHtml(a.id)}">${escapeHtml(a.name)} (#${escapeHtml(a.account_number || a.account_type)})</option>`).join('')}
                         </select>
                     </div>
                     <div class="flex items-end">
@@ -4147,13 +4178,13 @@ export function renderFinanceDashboard(data: any): string {
                 ${allocation_rules.map((r: any) => `
                 <div class="p-3 bg-white dark:bg-gray-950/70 border border-gray-200 dark:border-indigo-900/60 rounded-xl shadow-2xs">
                     <div class="flex items-center space-x-1.5 text-xs text-gray-700 dark:text-indigo-300 font-bold">
-                        <span>${r.icon || '💰'}</span>
-                        <span class="truncate" title="${r.bucket_name}">${r.bucket_name}</span>
+                        <span>${escapeHtml(r.icon || '💰')}</span>
+                        <span class="truncate" title="${escapeHtml(r.bucket_name)}">${escapeHtml(r.bucket_name)}</span>
                     </div>
-                    <p class="text-sm font-black text-emerald-600 dark:text-emerald-400 mt-1" id="rule-calc-${r.id}">Ksh 0.00</p>
+                    <p class="text-sm font-black text-emerald-600 dark:text-emerald-400 mt-1" id="rule-calc-${escapeHtml(r.id)}">Ksh 0.00</p>
                     <div class="flex items-center justify-between mt-0.5">
-                        <p class="text-[10px] text-gray-500 dark:text-gray-400 font-medium">${r.percentage}% Allocation</p>
-                        <span class="text-[9px] px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-300 font-bold uppercase">${r.target_type || 'CUSTOM'}</span>
+                        <p class="text-[10px] text-gray-500 dark:text-gray-400 font-medium">${Number(r.percentage)}% Allocation</p>
+                        <span class="text-[9px] px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-300 font-bold uppercase">${escapeHtml(r.target_type || 'CUSTOM')}</span>
                     </div>
                 </div>`).join('')}
                 <button type="button" onclick="openRulesModal(true)" class="p-3 bg-indigo-50/40 dark:bg-indigo-950/20 hover:bg-indigo-100/70 dark:hover:bg-indigo-900/40 border border-dashed border-indigo-300 dark:border-indigo-800 rounded-xl flex flex-col items-center justify-center text-indigo-600 dark:text-indigo-300 transition active:scale-95 group min-h-[76px]">
@@ -4276,7 +4307,7 @@ export function renderFinanceDashboard(data: any): string {
                     <div class="flex items-center gap-2 w-full sm:w-auto">
                         <select name="account_id" class="p-2 border dark:border-gray-700 dark:bg-gray-800 dark:text-white rounded-xl text-xs font-semibold" required>
                             <option value="">-- Select Target Account --</option>
-                            ${accounts.map((a: any, idx: number) => `<option value="${a.id}" ${idx === 0 ? 'selected' : ''}>${a.name} (#${a.account_number || a.account_type})</option>`).join("")}
+                            ${accounts.map((a: any, idx: number) => `<option value="${escapeHtml(a.id)}" ${idx === 0 ? 'selected' : ''}>${escapeHtml(a.name)} (#${escapeHtml(a.account_number || a.account_type)})</option>`).join("")}
                         </select>
                         <button type="submit" id="mpesa-import-submit-btn" class="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold rounded-xl transition shadow-xs flex items-center justify-center gap-1.5 whitespace-nowrap">
                             <span>📥 1-Tap Import to Ledger</span>
@@ -4371,7 +4402,7 @@ export function renderFinanceDashboard(data: any): string {
                                 ${vaultReconciled ? '✅ Fully Backed in Vault' : '⚠️ Vault Underfunded'}
                             </span>
                         </div>
-                        <h3 class="text-base font-black text-gray-900 dark:text-white">${masterVaultAccount ? masterVaultAccount.name : 'Lock Savings / Sacco Vault'}</h3>
+                        <h3 class="text-base font-black text-gray-900 dark:text-white">${masterVaultAccount ? escapeHtml(masterVaultAccount.name) : 'Lock Savings / Sacco Vault'}</h3>
                         <p class="text-xs text-gray-600 dark:text-indigo-200">
                             Physical Balance: <strong class="text-emerald-600 dark:text-emerald-300 font-black convertible-amount" data-kes="${masterVaultBalance}">${formatKes(masterVaultBalance)}</strong>
                             &bull; Allocated across ${goals.length} Goals: <strong class="text-indigo-700 dark:text-indigo-200 font-bold convertible-amount" data-kes="${totalGoalsSaved}">${formatKes(totalGoalsSaved)}</strong>
@@ -4403,7 +4434,7 @@ export function renderFinanceDashboard(data: any): string {
                     <div class="flex-1 w-full">
                         <label class="block text-xs font-bold text-gray-600 dark:text-gray-400 mb-1">Select Vault Account</label>
                         <select name="vault_account_id" class="w-full p-2.5 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 text-gray-900 dark:text-white rounded-xl text-xs font-semibold" required>
-                            ${accounts.map((a: any) => `<option value="${a.id}" ${masterVaultAccount?.id === a.id ? 'selected' : ''}>${a.name} (${a.account_type}) - Balance: ${formatKes(a.balance)}</option>`).join('')}
+                            ${accounts.map((a: any) => `<option value="${escapeHtml(a.id)}" ${masterVaultAccount?.id === a.id ? 'selected' : ''}>${escapeHtml(a.name)} (${escapeHtml(a.account_type)}) - Balance: ${formatKes(a.balance)}</option>`).join('')}
                         </select>
                     </div>
                     <button type="submit" class="w-full sm:w-auto px-5 py-2.5 bg-indigo-600 hover:bg-indigo-500 text-white font-bold rounded-xl text-xs transition shadow-xs active:scale-95">
@@ -4455,14 +4486,14 @@ export function renderFinanceDashboard(data: any): string {
                                 <div class="flex items-center space-x-2">
                                     <span class="text-lg">${icon}</span>
                                     <div class="flex-1 truncate">
-                                        <h4 class="text-xs font-bold text-gray-900 dark:text-white truncate">${g.title}</h4>
+                                        <h4 class="text-xs font-bold text-gray-900 dark:text-white truncate">${escapeHtml(g.title)}</h4>
                                         <p class="text-[10px] text-gray-400 font-semibold">Remaining: ${formatKes(remaining)}</p>
                                     </div>
                                 </div>
                                 <div>
                                     <label class="block text-[11px] font-bold text-gray-600 dark:text-gray-400 mb-1">Sub-Split Share (%)</label>
                                     <div class="relative">
-                                        <input type="number" step="0.1" min="0" max="100" name="split_${g.id}" value="${defaultPct}" data-remaining="${remaining}" oninput="recalcGoalSubSplitsTotal()" class="goal-split-input w-full p-2 pr-7 bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-600 text-gray-900 dark:text-white rounded-lg text-xs font-bold" required>
+                                        <input type="number" step="0.1" min="0" max="100" name="split_${escapeHtml(g.id)}" value="${defaultPct}" data-remaining="${remaining}" oninput="recalcGoalSubSplitsTotal()" class="goal-split-input w-full p-2 pr-7 bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-600 text-gray-900 dark:text-white rounded-lg text-xs font-bold" required>
                                         <span class="absolute right-2.5 top-2 text-xs font-bold text-gray-400">%</span>
                                     </div>
                                 </div>
@@ -4485,7 +4516,7 @@ export function renderFinanceDashboard(data: any): string {
                         <h3 class="text-sm font-bold text-gray-900 dark:text-white flex items-center gap-2">
                             <span>⚡ Direct Master Vault Deposit & Sub-Split</span>
                         </h3>
-                        <p class="text-xs text-gray-500 dark:text-gray-400">Deposit a lump sum into your Master Holding Vault (${masterVaultAccount ? masterVaultAccount.name : 'Lock Savings'}) and instantly sub-allocate it across your goals.</p>
+                        <p class="text-xs text-gray-500 dark:text-gray-400">Deposit a lump sum into your Master Holding Vault (${masterVaultAccount ? escapeHtml(masterVaultAccount.name) : 'Lock Savings'}) and instantly sub-allocate it across your goals.</p>
                     </div>
                     <button type="button" onclick="document.getElementById('vault-deposit-container')?.classList.add('hidden')" class="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 text-sm">✕</button>
                 </div>
@@ -4500,13 +4531,13 @@ export function renderFinanceDashboard(data: any): string {
                             <label class="block text-xs font-bold text-gray-600 dark:text-gray-400 mb-1">Source Wallet (Deduct From)</label>
                             <select name="source_account_id" class="w-full p-2.5 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 text-gray-900 dark:text-white rounded-xl text-xs font-medium">
                                 <option value="">-- No Deduction (Direct Cash / External) --</option>
-                                ${accounts.map((a: any) => `<option value="${a.id}">${a.name} (Bal: ${formatKes(a.balance)})</option>`).join('')}
+                                ${accounts.map((a: any) => `<option value="${escapeHtml(a.id)}">${escapeHtml(a.name)} (Bal: ${formatKes(a.balance)})</option>`).join('')}
                             </select>
                         </div>
                         <div>
                             <label class="block text-xs font-bold text-gray-600 dark:text-gray-400 mb-1">Master Holding Vault</label>
                             <select name="vault_account_id" class="w-full p-2.5 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 text-gray-900 dark:text-white rounded-xl text-xs font-semibold">
-                                ${accounts.map((a: any) => `<option value="${a.id}" ${masterVaultAccount?.id === a.id ? 'selected' : ''}>${a.name} (Bal: ${formatKes(a.balance)})</option>`).join('')}
+                                ${accounts.map((a: any) => `<option value="${escapeHtml(a.id)}" ${masterVaultAccount?.id === a.id ? 'selected' : ''}>${escapeHtml(a.name)} (Bal: ${formatKes(a.balance)})</option>`).join('')}
                             </select>
                         </div>
                     </div>
@@ -4519,7 +4550,7 @@ export function renderFinanceDashboard(data: any): string {
                                 const defaultPct = g.split_percentage !== null && g.split_percentage !== undefined ? Number(g.split_percentage) : (Math.floor((100 / Math.max(1, goals.length)) * 10) / 10);
                                 return `
                                 <div class="vault-deposit-item p-2 bg-white dark:bg-gray-900 rounded-lg border border-emerald-100 dark:border-emerald-900/40 flex justify-between items-center text-xs" data-split-pct="${defaultPct}">
-                                    <span class="font-bold text-gray-800 dark:text-gray-200 truncate pr-2">${g.title} (${defaultPct}%)</span>
+                                    <span class="font-bold text-gray-800 dark:text-gray-200 truncate pr-2">${escapeHtml(g.title)} (${defaultPct}%)</span>
                                     <span class="vault-deposit-item-amt font-black text-emerald-600 dark:text-emerald-400 shrink-0">Ksh 0.00</span>
                                 </div>`;
                             }).join('')}
@@ -4703,25 +4734,25 @@ export function renderFinanceDashboard(data: any): string {
                                         ${icon}
                                     </div>
                                     <div>
-                                        <h3 class="font-bold text-gray-900 dark:text-white text-sm leading-snug">${g.title}</h3>
+                                        <h3 class="font-bold text-gray-900 dark:text-white text-sm leading-snug">${escapeHtml(g.title)}</h3>
                                         <div class="flex flex-wrap items-center gap-1.5 mt-0.5">
-                                            <form action="/goals/horizon/${g.id}" method="POST" class="inline">
-                                                <input type="hidden" name="title" value="${String(g.title || '').replace(/"/g, '&quot;')}">
+                                            <form action="/goals/horizon/${escapeHtml(g.id)}" method="POST" class="inline">
+                                                <input type="hidden" name="title" value="${escapeHtml(g.title || '')}">
                                                 <input type="hidden" name="horizon" value="${oppositeHorizon}">
                                                 <button type="submit" title="Click to switch between Short-Term and Long-Term" class="text-[10px] font-extrabold px-1.5 py-0.5 rounded border cursor-pointer transition ${isLongTerm ? 'bg-purple-50 dark:bg-purple-950/80 text-purple-700 dark:text-purple-300 border-purple-200 dark:border-purple-800 hover:bg-purple-100' : 'bg-amber-50 dark:bg-amber-950/80 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800 hover:bg-amber-100'}">
                                                     ${isLongTerm ? '🏔️ Long-Term ⇄' : '⚡ Short-Term ⇄'}
                                                 </button>
                                             </form>
-                                            ${g.target_date ? `<span class="text-[10px] font-semibold text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-950 px-1.5 py-0.5 rounded">📅 ${g.target_date}</span>` : '<span class="text-[10px] text-gray-400">Open Goal</span>'}
+                                            ${g.target_date ? `<span class="text-[10px] font-semibold text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-950 px-1.5 py-0.5 rounded">📅 ${escapeHtml(g.target_date)}</span>` : '<span class="text-[10px] text-gray-400">Open Goal</span>'}
                                             <span class="text-[10px] font-black text-purple-700 dark:text-purple-300 bg-purple-50 dark:bg-purple-950/60 px-1.5 py-0.5 rounded border border-purple-200 dark:border-purple-800/40">⚡ ${splitPct}% Split</span>
                                         </div>
                                     </div>
                                 </div>
                                 <div class="flex items-center gap-1">
-                                    <form action="/goals/reset/${g.id}" method="POST" onsubmit="return confirm('Reset saved balance for ${g.title} to Ksh 0.00?');">
+                                    <form action="/goals/reset/${escapeHtml(g.id)}" method="POST" onsubmit="return confirm('Reset saved balance for this goal to Ksh 0.00?');">
                                         <button type="submit" title="Reset Saved to 0" class="text-gray-400 hover:text-amber-500 p-1 text-xs transition">🔄</button>
                                     </form>
-                                    <form action="/goals/delete/${g.id}" method="POST" onsubmit="return confirm('Delete this savings goal?');">
+                                    <form action="/goals/delete/${escapeHtml(g.id)}" method="POST" onsubmit="return confirm('Delete this savings goal?');">
                                         <button type="submit" title="Delete Goal" class="text-gray-400 hover:text-rose-500 p-1 text-xs transition">✕</button>
                                     </form>
                                 </div>
@@ -5024,7 +5055,7 @@ export function renderFinanceDashboard(data: any): string {
                     const percent = d.percent ?? (totalAmt > 0 ? Math.min(100, Math.round((paidAmt / totalAmt) * 100)) : 0);
 
                     return `
-                    <div class="debt-card-item ${idx >= 4 ? 'hidden ' : ''}${isDanger ? 'border-2 border-rose-500 ring-2 ring-rose-500/30 shadow-md' : 'border border-gray-200 dark:border-gray-800 shadow-2xs'} bg-gray-50 dark:bg-gray-950 p-4 rounded-xl space-y-3 flex flex-col justify-between transition-all" data-debt-type="${d.debt_type}" data-is-danger="${isDanger ? 'true' : 'false'}">
+                    <div class="debt-card-item ${idx >= 4 ? 'hidden ' : ''}${isDanger ? 'border-2 border-rose-500 ring-2 ring-rose-500/30 shadow-md' : 'border border-gray-200 dark:border-gray-800 shadow-2xs'} bg-gray-50 dark:bg-gray-950 p-4 rounded-xl space-y-3 flex flex-col justify-between transition-all" data-debt-type="${escapeHtml(d.debt_type)}" data-is-danger="${isDanger ? 'true' : 'false'}">
                         <div class="space-y-2.5">
                             <div class="flex justify-between items-start gap-2">
                                 <div>
@@ -5038,15 +5069,15 @@ export function renderFinanceDashboard(data: any): string {
                                             <span class="text-[10px] bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300 border border-amber-200 dark:border-amber-800 font-extrabold px-2 py-0.2 rounded-full">Active</span>
                                         `}
                                     </div>
-                                    <h3 class="font-bold text-gray-900 dark:text-white text-base mt-0.5">${d.person_name || d.name || 'Unnamed Debt'}</h3>
+                                    <h3 class="font-bold text-gray-900 dark:text-white text-base mt-0.5">${escapeHtml(d.person_name || d.name || 'Unnamed Debt')}</h3>
                                 </div>
                                 <div class="flex items-center space-x-1 shrink-0">
-                                    <form action="/debts/toggle-status/${d.id}" method="POST" class="inline">
+                                    <form action="/debts/toggle-status/${escapeHtml(d.id)}" method="POST" class="inline">
                                         <button type="submit" title="Toggle Paid/Active" class="p-1 hover:bg-gray-200 dark:hover:bg-gray-800 rounded-lg text-gray-500 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white text-xs transition">
                                             ${d.is_settled ? '🔄 Reopen' : '✓ Mark Paid'}
                                         </button>
                                     </form>
-                                    <form action="/debts/delete/${d.id}" method="POST" onsubmit="return confirm('Delete this debt record?');" class="inline">
+                                    <form action="/debts/delete/${escapeHtml(d.id)}" method="POST" onsubmit="return confirm('Delete this debt record?');" class="inline">
                                         <button type="submit" class="p-1 hover:bg-rose-100 dark:hover:bg-rose-950 rounded-lg text-rose-500 dark:text-rose-400 hover:text-rose-700 dark:hover:text-rose-300 text-xs transition">🗑️</button>
                                     </form>
                                 </div>
@@ -5056,10 +5087,10 @@ export function renderFinanceDashboard(data: any): string {
                             ${danger ? `
                             <div class="flex items-center justify-between p-2 rounded-lg ${isDanger ? 'bg-rose-100 dark:bg-rose-950/80 border border-rose-300 dark:border-rose-800/80' : 'bg-white dark:bg-gray-900/90 border border-gray-200 dark:border-gray-800'}">
                                 <span class="text-[11px] font-bold ${danger.badgeClass}">
-                                    ${danger.label}
+                                    ${escapeHtml(danger.label)}
                                 </span>
                                 <span class="text-[10px] text-gray-500 dark:text-gray-400 font-mono">
-                                    ${danger.formattedDue ? `Due: ${danger.formattedDue}` : ''}
+                                    ${danger.formattedDue ? `Due: ${escapeHtml(danger.formattedDue)}` : ''}
                                 </span>
                             </div>
                             ` : ''}
@@ -5091,15 +5122,15 @@ export function renderFinanceDashboard(data: any): string {
                         <!-- Repay / Settle Action Drawer -->
                         <div class="space-y-2 pt-2 border-t border-gray-200 dark:border-gray-800/80">
                             ${!d.is_settled ? `
-                            <button type="button" onclick="toggleDebtForm('${d.id}')" class="w-full bg-white dark:bg-gray-800 hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-800 dark:text-white font-bold py-2 rounded-xl text-xs transition border border-gray-200 dark:border-gray-700 shadow-2xs flex items-center justify-center space-x-1 active:scale-95">
+                            <button type="button" onclick="toggleDebtForm('${escapeHtml(String(d.id).replace(/[^a-zA-Z0-9_-]/g, ''))}')" class="w-full bg-white dark:bg-gray-800 hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-800 dark:text-white font-bold py-2 rounded-xl text-xs transition border border-gray-200 dark:border-gray-700 shadow-2xs flex items-center justify-center space-x-1 active:scale-95">
                                 <span>${isBorrowed ? '💳 Record Repayment' : '📥 Record Collection'}</span>
                             </button>
                             ` : `
                             <p class="text-center text-xs text-emerald-600 dark:text-emerald-400 font-bold py-1">🎉 Fully Settled & Closed</p>
                             `}
 
-                            <div id="debt-repay-${d.id}" class="hidden p-3 bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-xl space-y-2.5">
-                                <form action="/debts/repay/${d.id}" method="POST" class="space-y-2">
+                            <div id="debt-repay-${escapeHtml(d.id)}" class="hidden p-3 bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-xl space-y-2.5">
+                                <form action="/debts/repay/${escapeHtml(d.id)}" method="POST" class="space-y-2">
                                     <div>
                                         <label class="block text-[11px] font-bold text-gray-700 dark:text-gray-300 mb-0.5">Amount to ${isBorrowed ? 'Repay' : 'Collect'} (<span class="curr-symbol-label">Ksh</span>)</label>
                                         <input type="number" step="any" inputmode="decimal" name="amount" value="${remainingAmt}" max="${remainingAmt}" placeholder="${remainingAmt}" data-placeholder-base="${remainingAmt}" class="w-full p-2 bg-gray-50 dark:bg-gray-950 border border-gray-200 dark:border-gray-600 text-gray-900 dark:text-white rounded-lg text-xs font-bold convertible-placeholder" required>
@@ -5108,7 +5139,7 @@ export function renderFinanceDashboard(data: any): string {
                                         <label class="block text-[11px] font-bold text-gray-700 dark:text-gray-300 mb-0.5">${isBorrowed ? 'Payment Source Account' : 'Deposit Destination Account'}</label>
                                         <select name="account_id" class="w-full p-2 bg-gray-50 dark:bg-gray-950 border border-gray-200 dark:border-gray-600 text-gray-900 dark:text-white rounded-lg text-xs font-medium">
                                             <option value="">-- Cash / General Expense Ledger --</option>
-                                             ${accounts.map((a: any) => `<option value="${a.id}">${a.name} (Bal: ${formatKes(a.balance)})</option>`).join('')}
+                                             ${accounts.map((a: any) => `<option value="${escapeHtml(a.id)}">${escapeHtml(a.name)} (Bal: ${formatKes(a.balance)})</option>`).join('')}
                                         </select>
                                     </div>
                                     <div>
@@ -5330,9 +5361,9 @@ export function renderFinanceDashboard(data: any): string {
                 <div class="mmf-card-item ${idx >= 3 ? 'hidden ' : ''}bg-white dark:bg-gray-900 p-4 rounded-xl border border-amber-100 dark:border-amber-900/50 shadow-xs space-y-3 transition-all">
                     <div class="flex justify-between items-start gap-2">
                         <div>
-                            <h3 class="font-bold text-gray-900 dark:text-white text-base leading-tight">${m.name}</h3>
+                            <h3 class="font-bold text-gray-900 dark:text-white text-base leading-tight">${escapeHtml(m.name)}</h3>
                             <div class="flex items-center gap-1.5 mt-1 flex-wrap">
-                                <span class="text-[10px] font-mono text-gray-500 bg-gray-100 dark:bg-gray-800 px-1.5 py-0.5 rounded font-semibold"># ${m.account_number || m.account_type}</span>
+                                <span class="text-[10px] font-mono text-gray-500 bg-gray-100 dark:bg-gray-800 px-1.5 py-0.5 rounded font-semibold"># ${escapeHtml(m.account_number || m.account_type)}</span>
                                 <span class="text-[9px] font-extrabold px-1.5 py-0.5 rounded ${autoDaily ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300' : 'bg-gray-100 dark:bg-gray-800 text-gray-500'}">
                                     ${autoDaily ? '🟢 Auto-Daily ON' : '⏸️ Manual'}
                                 </span>
@@ -5382,8 +5413,8 @@ export function renderFinanceDashboard(data: any): string {
                             <span class="text-[10px] font-bold text-amber-800 dark:text-amber-300 block mb-0.5">📊 Daily Interest Credits (Auto &amp; Manual):</span>
                             <div class="flex flex-wrap gap-1">
                                 ${m.recent_profit_logs.map((l: any) => `
-                                <span class="px-1.5 py-0.5 rounded bg-white dark:bg-gray-800 border border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300 font-bold text-[10px]" title="${l.date}: ${l.description}">
-                                    ${l.day_name || l.date}: +Ksh ${Number(l.amount).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})}
+                                <span class="px-1.5 py-0.5 rounded bg-white dark:bg-gray-800 border border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300 font-bold text-[10px]" title="${escapeHtml(l.date)}: ${escapeHtml(l.description)}">
+                                    ${escapeHtml(l.day_name || l.date)}: +Ksh ${Number(l.amount).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})}
                                 </span>`).join('')}
                             </div>
                         </div>` : ''}
@@ -5608,20 +5639,22 @@ export function renderFinanceDashboard(data: any): string {
                             acc.account_type === 'SAVINGS' ? 'bg-purple-100 text-purple-700 dark:bg-purple-950 dark:text-purple-300' :
                             'bg-gray-100 text-gray-700 dark:bg-gray-800 dark:text-gray-300';
 
+                        const safeAccId = escapeHtml(acc.id);
+                        const safeJsAccId = escapeHtml(String(acc.id || '').replace(/[^a-zA-Z0-9_-]/g, ''));
                         return `
-                        <div class="account-row-item ${idx >= 5 ? 'hidden ' : ''}p-3.5 bg-gray-50 dark:bg-gray-800/80 hover:bg-gray-100/80 dark:hover:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl transition-all" data-acc-type="${String(acc.account_type || '').toUpperCase()}">
-                            <div id="acc-display-${acc.id}" class="flex items-center justify-between gap-3">
+                        <div class="account-row-item ${idx >= 5 ? 'hidden ' : ''}p-3.5 bg-gray-50 dark:bg-gray-800/80 hover:bg-gray-100/80 dark:hover:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl transition-all" data-acc-type="${escapeHtml(String(acc.account_type || '').toUpperCase())}">
+                            <div id="acc-display-${safeAccId}" class="flex items-center justify-between gap-3">
                                 <div class="flex items-center gap-3 min-w-0">
                                     <div class="w-9 h-9 rounded-xl ${iconBg} flex items-center justify-center text-lg shrink-0">
                                         ${accIcon}
                                     </div>
                                     <div class="min-w-0">
                                         <div class="flex items-center gap-2 flex-wrap">
-                                            <h3 class="font-bold text-gray-900 dark:text-white text-sm truncate">${acc.name}</h3>
-                                            <span class="text-[10px] px-2 py-0.5 bg-white dark:bg-gray-900 text-gray-600 dark:text-gray-300 rounded-full font-semibold border border-gray-200 dark:border-gray-700 shrink-0">${acc.account_type}</span>
-                                            ${acc.interest_rate_p_a > 0 ? `<span class="text-[10px] font-bold text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/60 px-1.5 py-0.5 rounded shrink-0">📈 ${acc.interest_rate_p_a}%</span>` : ''}
+                                            <h3 class="font-bold text-gray-900 dark:text-white text-sm truncate">${escapeHtml(acc.name)}</h3>
+                                            <span class="text-[10px] px-2 py-0.5 bg-white dark:bg-gray-900 text-gray-600 dark:text-gray-300 rounded-full font-semibold border border-gray-200 dark:border-gray-700 shrink-0">${escapeHtml(acc.account_type)}</span>
+                                            ${acc.interest_rate_p_a > 0 ? `<span class="text-[10px] font-bold text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/60 px-1.5 py-0.5 rounded shrink-0">📈 ${Number(acc.interest_rate_p_a)}%</span>` : ''}
                                         </div>
-                                        ${acc.account_number ? `<p class="text-[11px] font-mono text-gray-400 truncate"># ${acc.account_number}</p>` : ''}
+                                        ${acc.account_number ? `<p class="text-[11px] font-mono text-gray-400 truncate"># ${escapeHtml(acc.account_number)}</p>` : ''}
                                         ${smart_holding_pot && smart_holding_pot.ringFencedPotKes > 0 && String(smart_holding_pot.sourceAccountId) === String(acc.id) ? `
                                         <div class="mt-1.5 flex flex-wrap items-center gap-1.5 text-[10px]">
                                             <span class="px-2 py-0.5 rounded-md bg-amber-50 dark:bg-amber-950/75 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-700/80 font-black">
@@ -5639,10 +5672,10 @@ export function renderFinanceDashboard(data: any): string {
                                         <p class="font-black text-sm sm:text-base text-emerald-600 dark:text-emerald-400 convertible-amount" data-kes="${acc.balance}">${formatKes(acc.balance)}</p>
                                     </div>
                                     <div class="flex items-center gap-1">
-                                        <button type="button" onclick="toggleEdit('${acc.id}')" title="Edit Account" class="p-1.5 hover:bg-gray-200 dark:hover:bg-gray-700 rounded-lg text-gray-500 dark:text-gray-400 hover:text-gray-800 dark:hover:text-white text-xs transition active:scale-95">
+                                        <button type="button" onclick="toggleEdit('${safeJsAccId}')" title="Edit Account" class="p-1.5 hover:bg-gray-200 dark:hover:bg-gray-700 rounded-lg text-gray-500 dark:text-gray-400 hover:text-gray-800 dark:hover:text-white text-xs transition active:scale-95">
                                             ✏️
                                         </button>
-                                        <form action="/accounts/delete/${acc.id}" method="POST" onsubmit="return confirm('Delete account?');" class="inline">
+                                        <form action="/accounts/delete/${safeAccId}" method="POST" onsubmit="return confirm('Delete account?');" class="inline">
                                             <button type="submit" title="Delete Account" class="p-1.5 hover:bg-rose-100 dark:hover:bg-rose-950 rounded-lg text-rose-500 dark:text-rose-400 hover:text-rose-700 text-xs transition active:scale-95">
                                                 🗑️
                                             </button>
@@ -5651,15 +5684,15 @@ export function renderFinanceDashboard(data: any): string {
                                 </div>
                             </div>
 
-                            <div id="acc-edit-${acc.id}" class="hidden space-y-2 pt-2 border-t border-gray-200 dark:border-gray-700 mt-2">
-                                <form action="/accounts/update/${acc.id}" method="POST" onsubmit="return onAccountEditSubmit(this)" class="space-y-2">
+                            <div id="acc-edit-${safeAccId}" class="hidden space-y-2 pt-2 border-t border-gray-200 dark:border-gray-700 mt-2">
+                                <form action="/accounts/update/${safeAccId}" method="POST" onsubmit="return onAccountEditSubmit(this)" class="space-y-2">
                                     <div>
                                         <label class="block text-xs text-gray-500 dark:text-gray-400 mb-1">Account Name</label>
-                                        <input type="text" name="name" value="${acc.name}" class="w-full p-1.5 border dark:border-gray-600 dark:bg-gray-900 dark:text-white rounded text-xs" required>
+                                        <input type="text" name="name" value="${escapeHtml(acc.name)}" class="w-full p-1.5 border dark:border-gray-600 dark:bg-gray-900 dark:text-white rounded text-xs" required>
                                     </div>
                                     <div>
                                         <label class="block text-xs text-gray-500 dark:text-gray-400 mb-1">Account / Phone / Till No.</label>
-                                        <input type="text" name="account_number" value="${acc.account_number || ''}" placeholder="e.g. 0712345678" class="w-full p-1.5 border dark:border-gray-600 dark:bg-gray-900 dark:text-white rounded text-xs">
+                                        <input type="text" name="account_number" value="${escapeHtml(acc.account_number || '')}" placeholder="e.g. 0712345678" class="w-full p-1.5 border dark:border-gray-600 dark:bg-gray-900 dark:text-white rounded text-xs">
                                     </div>
                                     <div>
                                         <label class="block text-xs text-gray-500 dark:text-gray-400 mb-1">Type</label>
@@ -5727,13 +5760,13 @@ export function renderFinanceDashboard(data: any): string {
                         <div>
                             <label class="block text-xs text-gray-600 dark:text-gray-400 mb-1">From Account</label>
                             <select name="from_account_id" class="w-full p-2.5 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 text-gray-900 dark:text-white rounded-xl text-base sm:text-sm font-medium" required>
-                                ${accounts.map((a: any) => `<option value="${a.id}">${a.name} (#${a.account_number || a.account_type})</option>`).join('')}
+                                ${accounts.map((a: any) => `<option value="${escapeHtml(a.id)}">${escapeHtml(a.name)} (#${escapeHtml(a.account_number || a.account_type)})</option>`).join('')}
                             </select>
                         </div>
                         <div>
                             <label class="block text-xs text-gray-600 dark:text-gray-400 mb-1">To Account</label>
                             <select name="to_account_id" class="w-full p-2.5 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 text-gray-900 dark:text-white rounded-xl text-base sm:text-sm font-medium" required>
-                                ${accounts.map((a: any) => `<option value="${a.id}">${a.name} (#${a.account_number || a.account_type})</option>`).join('')}
+                                ${accounts.map((a: any) => `<option value="${escapeHtml(a.id)}">${escapeHtml(a.name)} (#${escapeHtml(a.account_number || a.account_type)})</option>`).join('')}
                             </select>
                         </div>
                         <div>
@@ -5817,19 +5850,21 @@ export function renderFinanceDashboard(data: any): string {
                 <form action="/finance/bills/create" method="POST" class="grid grid-cols-1 sm:grid-cols-6 gap-2.5 text-xs">
                     <div>
                         <label class="block text-[10px] font-bold text-gray-500 mb-0.5">Icon</label>
-                        <input type="text" name="icon" value="⚡" class="w-full p-2 bg-white dark:bg-gray-900 border border-gray-300 dark:border-gray-700 rounded-lg font-bold text-center">
+                        <input type="text" id="recurring-bill-icon-input" name="icon" value="⚡" class="w-full p-2 bg-white dark:bg-gray-900 border border-gray-300 dark:border-gray-700 rounded-lg font-bold text-center">
                     </div>
                     <div class="sm:col-span-2">
-                        <label class="block text-[10px] font-bold text-gray-500 mb-0.5">Bill / Standing Order Name</label>
-                        <input type="text" name="name" placeholder="e.g. House Rent, KPLC Token, Zuku WiFi, SHA" class="w-full p-2 bg-white dark:bg-gray-900 border border-gray-300 dark:border-gray-700 rounded-lg font-bold text-gray-900 dark:text-white" required>
+                        <label class="block text-[10px] font-bold text-gray-500 mb-0.5">Bill / Standing Order Name <span class="text-indigo-600 dark:text-indigo-400 font-bold">(Auto-matches category ✨)</span></label>
+                        <input type="text" id="recurring-bill-name-input" name="name" oninput="smartAutoCategorizeBill(this.value)" placeholder="e.g. House Rent, Food &amp; Groceries, KPLC Token, Zuku WiFi" class="w-full p-2 bg-white dark:bg-gray-900 border border-gray-300 dark:border-gray-700 rounded-lg font-bold text-gray-900 dark:text-white" required>
                     </div>
                     <div>
-                        <label class="block text-[10px] font-bold text-gray-500 mb-0.5">Expense Category</label>
-                        <select name="category" class="w-full p-2 bg-white dark:bg-gray-900 border border-gray-300 dark:border-gray-700 rounded-lg font-semibold text-gray-900 dark:text-white">
-                            <option value="Utilities & Bills">⚡ Utilities &amp; Bills</option>
-                            <option value="Living Expenses">🏠 Living Expenses</option>
-                            <option value="Debt & Loan Repayments">💳 Debt / Standing Order</option>
+                        <label class="block text-[10px] font-bold text-gray-500 mb-0.5">Target Checker Category</label>
+                        <select id="recurring-bill-category-select" name="category" onchange="this.dataset.userSelected='1'" class="w-full p-2 bg-white dark:bg-gray-900 border border-gray-300 dark:border-gray-700 rounded-lg font-semibold text-gray-900 dark:text-white">
+                            <option value="AUTO">✨ Auto-Match Target Category (Smart)</option>
+                            <option value="Living Expenses">🏠 Living Expenses (Rent, Family, Health)</option>
                             <option value="Food & Groceries">🛒 Food &amp; Groceries</option>
+                            <option value="Fuel & Petrol / EV Swaps">⛽ Fuel &amp; Petrol / EV Swaps</option>
+                            <option value="Utilities & Bills">⚡ Utilities &amp; Bills (KPLC, Water, WiFi)</option>
+                            <option value="Debt & Loan Repayments">💳 Debt / Standing Order</option>
                         </select>
                     </div>
                     <div>
@@ -5844,6 +5879,36 @@ export function renderFinanceDashboard(data: any): string {
                         </div>
                     </div>
                 </form>
+                <script>
+                function smartAutoCategorizeBill(name) {
+                    var sel = document.getElementById('recurring-bill-category-select');
+                    var iconEl = document.getElementById('recurring-bill-icon-input');
+                    if (!sel || sel.dataset.userSelected === '1') return;
+                    var text = String(name || '').trim();
+                    if (!text) {
+                        sel.value = 'AUTO';
+                        if (iconEl) iconEl.value = '⚡';
+                        return;
+                    }
+                    var rules = [
+                        { re: /\\b(food|grocer|groceries|supermarket|naivas|quickmart|carrefour|chandarana|cleanshelf|milk|mama\\s*mboga|mboga|veggies|vegetables|fruits|butchery|nyama|meat|bread|lunch|dinner|breakfast|supper|meal|meals|pantry|cooking\\s*gas|gas\\s*refill|progas|k-?gas|total\\s*gas)\\b/i, cat: 'Food & Groceries', icon: '🛒' },
+                        { re: /\\b(fuel|petrol|diesel|gasoline|rubis|shell|total\\s*energies|ola|kobil|stabex|ev\\s*swap|battery\\s*swap|spiro|roam|ampersand|ev\\s*charge|charging)\\b/i, cat: 'Fuel & Petrol / EV Swaps', icon: '⛽' },
+                        { re: /\\b(rent|landlord|house|housing|apartment|bedsitter|room|domestic|househelp|nanny|school|tuition|fees|uniform|medical|hospital|clinic|chemist|nhif|sha|shif|health|insurance|family|mum|dad|parents|kids|childcare|upkeep|personal|salon|barber|gym|clothes|laundry|transport|matatu|commute|fare)\\b/i, cat: 'Living Expenses', icon: '🏠' },
+                        { re: /\\b(loan|debt|fuliza|m-?shwari\\s*loan|kcb\\s*m-?pesa|tala|branch|hustler|helb|mortgage|kodi|installment|repayment|credit\\s*card)\\b/i, cat: 'Debt & Loan Repayments', icon: '💳' },
+                        { re: /\\b(kplc|k\\.p\\.l\\.c|token|tokens|prepaid|electric|electricity|power|water|sewerage|garbage|trash|waste|wifi|wi-fi|internet|zuku|safaricom\\s*home|faiba|starlink|airtime|bundles|data|dstv|gotv|netflix|showmax|spotify|youtube|subscription|icloud|google\\s*one)\\b/i, cat: 'Utilities & Bills', icon: '⚡' }
+                    ];
+                    for (var i = 0; i < rules.length; i++) {
+                        if (rules[i].re.test(text)) {
+                            sel.value = rules[i].cat;
+                            if (iconEl) iconEl.value = rules[i].icon;
+                            return;
+                        }
+                    }
+                    sel.value = 'AUTO';
+                    if (iconEl) iconEl.value = '⚡';
+                }
+                window.smartAutoCategorizeBill = smartAutoCategorizeBill;
+                </script>
             </div>
 
             <!-- Checklist Grid -->
@@ -5851,17 +5916,29 @@ export function renderFinanceDashboard(data: any): string {
                 ${(recurring_bills || []).map((b: any) => {
                     const safeBillDomId = String(b.id).replace(/[^a-zA-Z0-9_-]/g, '_');
                     const isPaid = Boolean(b.is_paid_this_month);
+                    const bCat = String(b.category || 'Utilities & Bills');
+                    const catPillCls = bCat === 'Living Expenses'
+                        ? 'bg-indigo-100 text-indigo-800 dark:bg-indigo-950/80 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800'
+                        : bCat === 'Food & Groceries'
+                            ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/80 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                            : bCat.includes('Fuel')
+                                ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/80 dark:text-amber-300 border-amber-200 dark:border-amber-800'
+                                : bCat.includes('Debt')
+                                    ? 'bg-rose-100 text-rose-800 dark:bg-rose-950/80 dark:text-rose-300 border-rose-200 dark:border-rose-800'
+                                    : 'bg-cyan-100 text-cyan-800 dark:bg-cyan-950/80 dark:text-cyan-300 border-cyan-200 dark:border-cyan-800';
+                    const catPillIcon = bCat === 'Living Expenses' ? '🏠' : bCat === 'Food & Groceries' ? '🛒' : bCat.includes('Fuel') ? '⛽' : bCat.includes('Debt') ? '💳' : '⚡';
                     return `
-                    <div id="recurring-bill-card-${safeBillDomId}" data-bill-id="${b.id}" class="recurring-bill-item-card p-3.5 rounded-xl border ${isPaid ? 'border-emerald-300 dark:border-emerald-800/80 bg-emerald-50/40 dark:bg-emerald-950/20' : 'border-gray-200 dark:border-gray-800 bg-gray-50/70 dark:bg-gray-800/40'} flex flex-col justify-between gap-2.5 transition-all">
-                        <div class="flex items-start justify-between gap-2 cursor-pointer" onclick="syncBillToTransaction('${b.id}')" title="Click to sync and pre-fill Record Transaction form">
+                    <div id="recurring-bill-card-${safeBillDomId}" data-bill-id="${escapeHtml(b.id)}" class="recurring-bill-item-card p-3.5 rounded-xl border ${isPaid ? 'border-emerald-300 dark:border-emerald-800/80 bg-emerald-50/40 dark:bg-emerald-950/20' : 'border-gray-200 dark:border-gray-800 bg-gray-50/70 dark:bg-gray-800/40'} flex flex-col justify-between gap-2.5 transition-all">
+                        <div class="flex items-start justify-between gap-2 cursor-pointer" onclick="syncBillToTransaction('${safeBillDomId}')" title="Click to sync and pre-fill Record Transaction form">
                             <div class="flex items-center gap-2.5">
-                                <span class="text-xl p-2 rounded-xl bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700">${b.icon || '⚡'}</span>
+                                <span class="text-xl p-2 rounded-xl bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700">${escapeHtml(b.icon || '⚡')}</span>
                                 <div>
                                     <div class="flex items-center gap-1.5 flex-wrap">
-                                        <h4 class="text-xs font-extrabold ${isPaid ? 'line-through text-gray-500 dark:text-gray-400' : 'text-gray-900 dark:text-white'}">${b.name}</h4>
+                                        <h4 class="text-xs font-extrabold ${isPaid ? 'line-through text-gray-500 dark:text-gray-400' : 'text-gray-900 dark:text-white'}">${escapeHtml(b.name)}</h4>
+                                        <span class="px-1.5 py-0.2 rounded-full border text-[9px] font-extrabold ${catPillCls}">${catPillIcon} ${escapeHtml(bCat)}</span>
                                         <span id="bill-sync-chip-${safeBillDomId}" class="hidden px-1.5 py-0.2 bg-indigo-100 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 border border-indigo-300 dark:border-indigo-800 text-[9px] font-black rounded-full uppercase tracking-wider animate-pulse">🔗 Synced</span>
                                     </div>
-                                    <span class="text-[10px] text-gray-500 dark:text-gray-400 block">Due every <strong>${b.due_day}th</strong> • <strong class="text-indigo-600 dark:text-indigo-400">${formatKes(b.amount)}</strong></span>
+                                    <span class="text-[10px] text-gray-500 dark:text-gray-400 block mt-0.5">Due every <strong>${Number(b.due_day)}th</strong> • <strong class="text-indigo-600 dark:text-indigo-400">${formatKes(b.amount)}</strong></span>
                                 </div>
                             </div>
                             <span class="px-2 py-0.5 rounded-full text-[9px] font-black uppercase ${isPaid ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300' : 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'}">
@@ -5870,7 +5947,7 @@ export function renderFinanceDashboard(data: any): string {
                         </div>
 
                         <div class="flex items-center justify-between gap-1.5 pt-2 border-t border-gray-200/70 dark:border-gray-700/60">
-                            <button type="button" onclick="syncBillToTransaction('${b.id}')" class="py-1.5 px-2 bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/70 dark:hover:bg-indigo-900 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 rounded-lg text-[11px] font-extrabold transition active:scale-95 flex items-center gap-1 shrink-0" title="Sync & Record in Ledger">
+                            <button type="button" onclick="syncBillToTransaction('${safeBillDomId}')" class="py-1.5 px-2 bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/70 dark:hover:bg-indigo-900 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 rounded-lg text-[11px] font-extrabold transition active:scale-95 flex items-center gap-1 shrink-0" title="Sync & Record in Ledger">
                                 <span>💳</span>
                                 <span class="hidden sm:inline">Sync to Record</span>
                             </button>
@@ -5879,30 +5956,30 @@ export function renderFinanceDashboard(data: any): string {
                                 ✓ Quick Mark
                             </button>
                             ` : `
-                            <form action="/finance/bills/toggle-pay/${b.id}" method="POST" class="flex-1">
+                            <form action="/finance/bills/toggle-pay/${escapeHtml(b.id)}" method="POST" class="flex-1">
                                 <button type="submit" class="w-full py-1 px-2 bg-gray-200 dark:bg-gray-800 hover:bg-gray-300 text-gray-700 dark:text-gray-300 rounded-lg text-[11px] font-bold transition text-center">
-                                    ↺ Undo (${b.last_paid_date || curMonthLabel})
+                                    ↺ Undo (${escapeHtml(b.last_paid_date || curMonthLabel)})
                                 </button>
                             </form>
                             `}
-                            <form action="/finance/bills/delete/${b.id}" method="POST" class="inline">
+                            <form action="/finance/bills/delete/${escapeHtml(b.id)}" method="POST" class="inline">
                                 <button type="submit" class="p-1.5 text-gray-400 hover:text-rose-500 text-xs transition" title="Delete bill">🗑️</button>
                             </form>
                         </div>
 
                         <!-- Inline Pay & Account Sync Drawer -->
                         <div id="pay-bill-drawer-${safeBillDomId}" class="hidden pt-2 border-t border-dashed border-gray-300 dark:border-gray-700">
-                            <form action="/finance/bills/toggle-pay/${b.id}" method="POST" class="space-y-2 text-[11px]">
+                            <form action="/finance/bills/toggle-pay/${escapeHtml(b.id)}" method="POST" class="space-y-2 text-[11px]">
                                 <div class="grid grid-cols-2 gap-1.5">
                                     <div>
                                         <label class="block text-[9px] font-bold text-gray-500">Amount Paid (Ksh)</label>
-                                        <input type="number" step="any" name="paid_amount" value="${b.amount}" class="w-full p-1.5 bg-white dark:bg-gray-900 border border-gray-300 dark:border-gray-700 rounded font-bold text-gray-900 dark:text-white" required>
+                                        <input type="number" step="any" name="paid_amount" value="${Number(b.amount)}" class="w-full p-1.5 bg-white dark:bg-gray-900 border border-gray-300 dark:border-gray-700 rounded font-bold text-gray-900 dark:text-white" required>
                                     </div>
                                     <div>
                                         <label class="block text-[9px] font-bold text-gray-500">Pay From Account</label>
                                         <select name="account_id" class="w-full p-1.5 bg-white dark:bg-gray-900 border border-gray-300 dark:border-gray-700 rounded font-semibold text-gray-900 dark:text-white">
                                             <option value="">-- Cash / Expense Ledger --</option>
-                                            ${accounts.map((a: any) => `<option value="${a.id}" ${String(b.account_id || '') === String(a.id) ? 'selected' : ''}>${a.name}</option>`).join('')}
+                                            ${accounts.map((a: any) => `<option value="${escapeHtml(a.id)}" ${String(b.account_id || '') === String(a.id) ? 'selected' : ''}>${escapeHtml(a.name)}</option>`).join('')}
                                         </select>
                                     </div>
                                 </div>
@@ -6242,21 +6319,21 @@ export function renderFinanceDashboard(data: any): string {
                                 } catch {}
                             }
                             const isHidden = idx >= initialLimit;
-                            const searchBlob = `${t.category || ''} ${t.description || ''} ${acc ? acc.name : ''} ${t.date || ''} ${t.amount || ''}`.replace(/"/g, '&quot;');
+                            const searchBlob = escapeHtml(`${t.category || ''} ${t.description || ''} ${acc ? acc.name : ''} ${t.date || ''} ${t.amount || ''}`);
                             return `
-                            <div class="tx-item tx-mobile-item p-3 bg-gray-50 dark:bg-gray-800/60 hover:bg-gray-100/70 dark:hover:bg-gray-800 rounded-xl border border-gray-100 dark:border-gray-800 flex items-center justify-between gap-3 transition ${isHidden ? 'hidden' : ''}" data-tx-type="${itemFilterType}" data-tx-date="${t.date || ''}" data-tx-amount="${t.amount || 0}" data-tx-search="${searchBlob}">
+                            <div class="tx-item tx-mobile-item p-3 bg-gray-50 dark:bg-gray-800/60 hover:bg-gray-100/70 dark:hover:bg-gray-800 rounded-xl border border-gray-100 dark:border-gray-800 flex items-center justify-between gap-3 transition ${isHidden ? 'hidden' : ''}" data-tx-type="${itemFilterType}" data-tx-date="${escapeHtml(t.date || '')}" data-tx-amount="${Number(t.amount || 0)}" data-tx-search="${searchBlob}">
                                 <div class="flex items-center gap-2.5 min-w-0">
                                     <div class="w-8 h-8 rounded-xl flex items-center justify-center shrink-0 text-sm font-black ${isTransfer ? 'bg-blue-100 dark:bg-blue-950 text-blue-600 dark:text-blue-300' : (isIncome ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-600 dark:text-emerald-300' : 'bg-rose-100 dark:bg-rose-950 text-rose-600 dark:text-rose-300')}">
                                         ${isTransfer ? '⇄' : (isIncome ? '↓' : '↑')}
                                     </div>
                                     <div class="min-w-0">
                                         <div class="flex items-center gap-1.5 flex-wrap">
-                                            <span class="font-bold text-xs text-gray-900 dark:text-white truncate">${t.category}</span>
-                                            ${acc ? `<span class="text-[9px] px-1.5 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 font-semibold">• ${acc.name}</span>` : ''}
+                                            <span class="font-bold text-xs text-gray-900 dark:text-white truncate">${escapeHtml(t.category)}</span>
+                                            ${acc ? `<span class="text-[9px] px-1.5 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 font-semibold">• ${escapeHtml(acc.name)}</span>` : ''}
                                         </div>
                                         <div class="flex items-center gap-1.5 text-[10px] text-gray-400 dark:text-gray-500 mt-0.5">
-                                            <span>${t.date}${timeStr ? ' • ' + timeStr : ''}</span>
-                                            ${t.description ? `<span class="truncate max-w-[120px] text-gray-500 dark:text-gray-400">• ${t.description}</span>` : ''}
+                                            <span>${escapeHtml(t.date)}${timeStr ? ' • ' + escapeHtml(timeStr) : ''}</span>
+                                            ${t.description ? `<span class="truncate max-w-[120px] text-gray-500 dark:text-gray-400">• ${escapeHtml(t.description)}</span>` : ''}
                                         </div>
                                     </div>
                                 </div>
@@ -6265,9 +6342,9 @@ export function renderFinanceDashboard(data: any): string {
                                         <div class="font-extrabold text-xs ${isTransfer ? 'text-blue-600 dark:text-blue-400' : (isIncome ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400')} convertible-amount" data-kes="${t.amount}" data-prefix="${isTransfer ? '⇄ ' : (isIncome ? '+' : '-')}">
                                             ${isTransfer ? '⇄ ' : (isIncome ? '+' : '-')}${formatKes(t.amount)}
                                         </div>
-                                        <span class="text-[9px] font-bold uppercase tracking-wider ${isTransfer ? 'text-blue-500' : (isIncome ? 'text-emerald-500' : 'text-rose-500')}">${isTransfer ? 'TRANSFER' : t.transaction_type}</span>
+                                        <span class="text-[9px] font-bold uppercase tracking-wider ${isTransfer ? 'text-blue-500' : (isIncome ? 'text-emerald-500' : 'text-rose-500')}">${isTransfer ? 'TRANSFER' : escapeHtml(t.transaction_type)}</span>
                                     </div>
-                                    <form action="/transactions/delete/${t.id}" method="POST" onsubmit="return confirm('Delete transaction?');">
+                                    <form action="/transactions/delete/${escapeHtml(t.id)}" method="POST" onsubmit="return confirm('Delete transaction?');">
                                         <button type="submit" class="text-gray-300 dark:text-gray-600 hover:text-rose-600 dark:hover:text-rose-400 font-bold text-xs p-1 transition" title="Delete">✕</button>
                                     </form>
                                 </div>
@@ -6303,30 +6380,30 @@ export function renderFinanceDashboard(data: any): string {
                                         } catch {}
                                     }
                                     const isHidden = idx >= initialLimit;
-                                    const searchBlob = `${t.category || ''} ${t.description || ''} ${acc ? acc.name : ''} ${t.date || ''} ${t.amount || ''}`.replace(/"/g, '&quot;');
+                                    const searchBlob = escapeHtml(`${t.category || ''} ${t.description || ''} ${acc ? acc.name : ''} ${t.date || ''} ${t.amount || ''}`);
                                     return `
-                                    <tr class="tx-item tx-desktop-item hover:bg-gray-50 dark:hover:bg-gray-800/40 transition ${isHidden ? 'hidden' : ''}" data-tx-type="${itemFilterType}" data-tx-date="${t.date || ''}" data-tx-amount="${t.amount || 0}" data-tx-search="${searchBlob}">
+                                    <tr class="tx-item tx-desktop-item hover:bg-gray-50 dark:hover:bg-gray-800/40 transition ${isHidden ? 'hidden' : ''}" data-tx-type="${itemFilterType}" data-tx-date="${escapeHtml(t.date || '')}" data-tx-amount="${Number(t.amount || 0)}" data-tx-search="${searchBlob}">
                                         <td class="py-2.5 px-3 whitespace-nowrap">
-                                            <div class="font-bold text-gray-800 dark:text-gray-200">${t.date}</div>
-                                            ${timeStr ? `<div class="text-[10px] text-gray-400 dark:text-gray-500 font-mono">${timeStr}</div>` : ''}
+                                            <div class="font-bold text-gray-800 dark:text-gray-200">${escapeHtml(t.date)}</div>
+                                            ${timeStr ? `<div class="text-[10px] text-gray-400 dark:text-gray-500 font-mono">${escapeHtml(timeStr)}</div>` : ''}
                                         </td>
                                         <td class="py-2.5 px-3 whitespace-nowrap">
                                             <span class="px-2 py-0.5 rounded-full font-bold text-[10px] ${isTransfer ? 'bg-blue-100 text-blue-700 dark:bg-blue-950 dark:text-blue-300' : (isIncome ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300' : 'bg-rose-100 text-rose-700 dark:bg-rose-950 dark:text-rose-300')}">
-                                                ${isTransfer ? 'TRANSFER' : t.transaction_type}
+                                                ${isTransfer ? 'TRANSFER' : escapeHtml(t.transaction_type)}
                                             </span>
                                         </td>
                                         <td class="py-2.5 px-3">
                                             <div class="flex flex-col">
-                                                <span class="font-bold text-gray-800 dark:text-gray-200">${t.category}</span>
-                                                ${t.description ? `<span class="text-[11px] text-gray-500 dark:text-gray-400 mt-0.5">${t.description}</span>` : ''}
-                                                ${acc ? `<span class="text-[10px] text-indigo-500 dark:text-indigo-400 font-semibold">• ${acc.name}</span>` : ''}
+                                                <span class="font-bold text-gray-800 dark:text-gray-200">${escapeHtml(t.category)}</span>
+                                                ${t.description ? `<span class="text-[11px] text-gray-500 dark:text-gray-400 mt-0.5">${escapeHtml(t.description)}</span>` : ''}
+                                                ${acc ? `<span class="text-[10px] text-indigo-500 dark:text-indigo-400 font-semibold">• ${escapeHtml(acc.name)}</span>` : ''}
                                             </div>
                                         </td>
                                         <td class="py-2.5 px-3 font-bold ${isTransfer ? 'text-blue-600 dark:text-blue-400' : (isIncome ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400')} convertible-amount whitespace-nowrap" data-kes="${t.amount}" data-prefix="${isTransfer ? '⇄ ' : (isIncome ? '+' : '-')}">
                                             ${isTransfer ? '⇄ ' : (isIncome ? '+' : '-')}${formatKes(t.amount)}
                                         </td>
                                         <td class="py-2.5 px-3 text-center whitespace-nowrap">
-                                            <form action="/transactions/delete/${t.id}" method="POST" onsubmit="return confirm('Delete transaction?');">
+                                            <form action="/transactions/delete/${escapeHtml(t.id)}" method="POST" onsubmit="return confirm('Delete transaction?');">
                                                 <button type="submit" class="text-rose-500 hover:text-rose-700 font-bold text-xs p-1" title="Delete">✕</button>
                                             </form>
                                         </td>
@@ -6411,16 +6488,16 @@ export function renderFinanceDashboard(data: any): string {
             <select id="rule-target-options-template" class="hidden" aria-hidden="true">
                 <option value="">-- Smart Auto-Match / General --</option>
                 <optgroup label="Connected Accounts (Bank / MMF / Sacco)">
-                    ${accounts.map((a: any) => `<option value="${a.id}">${a.name} (${a.account_type || 'Account'})</option>`).join('')}
+                    ${accounts.map((a: any) => `<option value="${escapeHtml(a.id)}">${escapeHtml(a.name)} (${escapeHtml(a.account_type || 'Account')})</option>`).join('')}
                 </optgroup>
                 <optgroup label="Active Savings Goals">
-                    ${goals.map((g: any) => `<option value="${g.id}">🎯 ${g.title}</option>`).join('')}
+                    ${goals.map((g: any) => `<option value="${escapeHtml(g.id)}">🎯 ${escapeHtml(g.title)}</option>`).join('')}
                 </optgroup>
                 <optgroup label="Loans &amp; Debts">
-                    ${debts.map((d: any) => `<option value="${d.id}">💳 ${d.lender_name || d.title || 'Loan'}</option>`).join('')}
+                    ${debts.map((d: any) => `<option value="${escapeHtml(d.id)}">💳 ${escapeHtml(d.lender_name || d.title || 'Loan')}</option>`).join('')}
                 </optgroup>
                 <optgroup label="Recurring Bills">
-                    ${bills.map((b: any) => `<option value="${b.id}">🧾 ${b.name || b.title || 'Bill'}</option>`).join('')}
+                    ${bills.map((b: any) => `<option value="${escapeHtml(b.id)}">🧾 ${escapeHtml(b.name || b.title || 'Bill')}</option>`).join('')}
                 </optgroup>
             </select>
 
@@ -6516,27 +6593,30 @@ export function renderFinanceDashboard(data: any): string {
 
             <!-- Main Unified Rules Update Form -->
             <form action="/rules/update" method="POST" id="rules-update-form" onsubmit="saveRulesLocally(event)" class="space-y-3.5">
-                <input type="hidden" name="ordered_rule_ids" id="ordered-rule-ids" value="${allocation_rules.map((r: any) => r.id).join(',')}">
+                <input type="hidden" name="ordered_rule_ids" id="ordered-rule-ids" value="${escapeHtml(allocation_rules.map((r: any) => r.id).join(','))}">
                 <input type="hidden" name="deleted_rule_ids" id="deleted-rule-ids" value="">
 
                 <div id="rules-list-container" class="space-y-2.5 max-h-[46vh] overflow-y-auto no-scrollbar pr-1">
-                    ${allocation_rules.map((r: any) => `
-                    <div class="rule-row-card p-3 bg-gray-50 dark:bg-gray-800/60 hover:bg-gray-100 dark:hover:bg-gray-800 rounded-2xl border border-gray-200 dark:border-gray-700 space-y-2.5 transition" data-rule-id="${r.id}">
+                    ${allocation_rules.map((r: any) => {
+                        const safeRId = escapeHtml(r.id);
+                        const safeJsRId = escapeHtml(String(r.id || '').replace(/[^a-zA-Z0-9_-]/g, ''));
+                        return `
+                    <div class="rule-row-card p-3 bg-gray-50 dark:bg-gray-800/60 hover:bg-gray-100 dark:hover:bg-gray-800 rounded-2xl border border-gray-200 dark:border-gray-700 space-y-2.5 transition" data-rule-id="${safeRId}">
                         <div class="flex items-center gap-2">
                             <!-- Emoji Icon -->
-                            <input type="text" name="icon_${r.id}" value="${r.icon || '💰'}" class="w-10 p-2 text-center text-base bg-white dark:bg-gray-900 border border-gray-300 dark:border-gray-700 rounded-xl font-bold shrink-0">
+                            <input type="text" name="icon_${safeRId}" value="${escapeHtml(r.icon || '💰')}" class="w-10 p-2 text-center text-base bg-white dark:bg-gray-900 border border-gray-300 dark:border-gray-700 rounded-xl font-bold shrink-0">
                             
                             <!-- Bucket Name -->
-                            <input type="text" name="bucket_name_${r.id}" value="${r.bucket_name}" placeholder="Enter custom option name..." class="flex-1 p-2 text-xs font-bold bg-white dark:bg-gray-900 border border-gray-300 dark:border-gray-700 rounded-xl text-gray-900 dark:text-white" required>
+                            <input type="text" name="bucket_name_${safeRId}" value="${escapeHtml(r.bucket_name)}" placeholder="Enter custom option name..." class="flex-1 p-2 text-xs font-bold bg-white dark:bg-gray-900 border border-gray-300 dark:border-gray-700 rounded-xl text-gray-900 dark:text-white" required>
                             
                             <!-- Percentage -->
                             <div class="flex items-center space-x-1 shrink-0">
-                                <input type="number" step="any" min="0" max="100" inputmode="decimal" name="percentage_${r.id}" value="${r.percentage}" oninput="updateRulesModalTotal()" class="rule-pct-input w-16 p-2 text-xs font-black text-center bg-white dark:bg-gray-900 border border-gray-300 dark:border-gray-700 rounded-xl text-indigo-600 dark:text-indigo-400 focus:ring-2 focus:ring-indigo-500" required>
+                                <input type="number" step="any" min="0" max="100" inputmode="decimal" name="percentage_${safeRId}" value="${Number(r.percentage)}" oninput="updateRulesModalTotal()" class="rule-pct-input w-16 p-2 text-xs font-black text-center bg-white dark:bg-gray-900 border border-gray-300 dark:border-gray-700 rounded-xl text-indigo-600 dark:text-indigo-400 focus:ring-2 focus:ring-indigo-500" required>
                                 <span class="text-xs font-bold text-gray-500">%</span>
                             </div>
 
                             <!-- Delete Button -->
-                            <button type="button" onclick="removeRuleRow('${r.id}')" title="Remove Option" class="p-2 text-gray-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/50 rounded-xl transition shrink-0">
+                            <button type="button" onclick="removeRuleRow('${safeJsRId}')" title="Remove Option" class="p-2 text-gray-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/50 rounded-xl transition shrink-0">
                                 🗑️
                             </button>
                         </div>
@@ -6545,7 +6625,7 @@ export function renderFinanceDashboard(data: any): string {
                         <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs pt-1 border-t border-gray-200 dark:border-gray-700/60">
                             <div>
                                 <label class="block text-[10px] font-semibold text-gray-400 mb-0.5">Option Category / Type</label>
-                                <select name="target_type_${r.id}" class="w-full p-1.5 bg-white dark:bg-gray-900 border border-gray-300 dark:border-gray-700 rounded-lg text-xs font-semibold text-gray-700 dark:text-gray-300">
+                                <select name="target_type_${safeRId}" class="w-full p-1.5 bg-white dark:bg-gray-900 border border-gray-300 dark:border-gray-700 rounded-lg text-xs font-semibold text-gray-700 dark:text-gray-300">
                                     <option value="ACCOUNT" ${r.target_type === 'ACCOUNT' ? 'selected' : ''}>🏦 Bank / MMF / Sacco Account</option>
                                     <option value="GOAL" ${r.target_type === 'GOAL' ? 'selected' : ''}>🎯 Savings Goal</option>
                                     <option value="DEBT" ${r.target_type === 'DEBT' ? 'selected' : ''}>💳 Loan / Debt Repayment</option>
@@ -6556,24 +6636,24 @@ export function renderFinanceDashboard(data: any): string {
                             </div>
                             <div>
                                 <label class="block text-[10px] font-semibold text-gray-400 mb-0.5">Linked Account / Goal / Loan (Optional)</label>
-                                <select name="target_id_${r.id}" class="w-full p-1.5 bg-white dark:bg-gray-900 border border-gray-300 dark:border-gray-700 rounded-lg text-xs font-semibold text-gray-700 dark:text-gray-300">
+                                <select name="target_id_${safeRId}" class="w-full p-1.5 bg-white dark:bg-gray-900 border border-gray-300 dark:border-gray-700 rounded-lg text-xs font-semibold text-gray-700 dark:text-gray-300">
                                     <option value="">-- Smart Auto-Match / General --</option>
                                     <optgroup label="Connected Accounts (Bank / MMF / Sacco)">
-                                        ${accounts.map((a: any) => `<option value="${a.id}" ${r.target_id === a.id ? 'selected' : ''}>${a.name} (${a.account_type || 'Account'})</option>`).join('')}
+                                        ${accounts.map((a: any) => `<option value="${escapeHtml(a.id)}" ${r.target_id === a.id ? 'selected' : ''}>${escapeHtml(a.name)} (${escapeHtml(a.account_type || 'Account')})</option>`).join('')}
                                     </optgroup>
                                     <optgroup label="Active Savings Goals">
-                                        ${goals.map((g: any) => `<option value="${g.id}" ${r.target_id === g.id ? 'selected' : ''}>🎯 ${g.title}</option>`).join('')}
+                                        ${goals.map((g: any) => `<option value="${escapeHtml(g.id)}" ${r.target_id === g.id ? 'selected' : ''}>🎯 ${escapeHtml(g.title)}</option>`).join('')}
                                     </optgroup>
                                     <optgroup label="Loans &amp; Debts">
-                                        ${debts.map((d: any) => `<option value="${d.id}" ${r.target_id === d.id ? 'selected' : ''}>💳 ${d.lender_name || d.title || 'Loan'}</option>`).join('')}
+                                        ${debts.map((d: any) => `<option value="${escapeHtml(d.id)}" ${r.target_id === d.id ? 'selected' : ''}>💳 ${escapeHtml(d.lender_name || d.title || 'Loan')}</option>`).join('')}
                                     </optgroup>
                                     <optgroup label="Recurring Bills">
-                                        ${bills.map((b: any) => `<option value="${b.id}" ${r.target_id === b.id ? 'selected' : ''}>🧾 ${b.name || b.title || 'Bill'}</option>`).join('')}
+                                        ${bills.map((b: any) => `<option value="${escapeHtml(b.id)}" ${r.target_id === b.id ? 'selected' : ''}>🧾 ${escapeHtml(b.name || b.title || 'Bill')}</option>`).join('')}
                                     </optgroup>
                                 </select>
                             </div>
                         </div>
-                    </div>`).join('')}
+                    </div>`; }).join('')}
                 </div>
 
                 <!-- Inline Custom Option Builder (works either via "+ Append to List" OR directly when clicking Save) -->

@@ -1,4 +1,4 @@
-import { parseSmartCommand, inferSmartShiftDefaults, computeSystemIntelligence, computeSmartHoldingPot } from './smartEngine';
+import { parseSmartCommand, inferSmartShiftDefaults, computeSystemIntelligence, computeSmartHoldingPot, inferSmartBillCategory, mapExpenseToTargetBucket } from './smartEngine';
 
 console.log('🧪 RUNNING SMART INTELLIGENCE ENGINE TESTS...');
 
@@ -106,5 +106,48 @@ console.assert(potReport.isThresholdReached === true && potReport.shouldPromptCl
 console.assert(potReport.totalShiftsAccumulated === 4, `Expected 4 accumulated shifts across 3 days, got ${potReport.totalShiftsAccumulated}`);
 console.assert(potReport.stayParkedInMmfKes === 1500, `Expected 30% of 5000 (1500) to stay parked in Ziidi MMF, got ${potReport.stayParkedInMmfKes}`);
 console.log(`✅ 7. Smart Holding Pot: Wallet=Ksh ${potReport.walletTotalBalanceKes}, Locked=Ksh ${potReport.ringFencedPotKes}, FreeCash=Ksh ${potReport.trueFreeSpendableKes}, Skims=Ksh ${potReport.totalPrioritySkimsKes}, CleanProfit=Ksh ${potReport.cleanProfitForSplitsKes}, Trigger=${potReport.triggerReason}`);
+
+// 8. Smart Recurring Bill & Target Checker Bucket Routing
+const rentAuto = inferSmartBillCategory('House Rent', 'AUTO');
+const rentFromLegacyDefault = inferSmartBillCategory('Monthly House Rent', 'Utilities & Bills');
+console.assert(rentAuto.category === 'Living Expenses' && rentAuto.icon === '🏠', `House Rent should route to Living Expenses, got ${rentAuto.category}`);
+console.assert(rentFromLegacyDefault.category === 'Living Expenses', `Legacy Rent defaulted to Utilities should self-heal to Living Expenses, got ${rentFromLegacyDefault.category}`);
+
+const foodBill = inferSmartBillCategory('Food & Groceries', 'AUTO');
+const naivasBill = inferSmartBillCategory('Naivas Monthly Shopping', 'Utilities & Bills');
+console.assert(foodBill.category === 'Food & Groceries' && foodBill.icon === '🛒', `Food & Groceries should route to Food & Groceries, got ${foodBill.category}`);
+console.assert(naivasBill.category === 'Food & Groceries', `Naivas should route to Food & Groceries, got ${naivasBill.category}`);
+
+const fuelBill = inferSmartBillCategory('Monthly Fuel Budget', 'AUTO');
+const spiroBill = inferSmartBillCategory('Spiro EV Swap Plan', 'Utilities & Bills');
+console.assert(fuelBill.category === 'Fuel & Petrol / EV Swaps' && fuelBill.icon === '⛽', `Fuel should route to Fuel & Petrol / EV Swaps, got ${fuelBill.category}`);
+console.assert(spiroBill.category === 'Fuel & Petrol / EV Swaps', `Spiro EV should route to Fuel & Petrol / EV Swaps, got ${spiroBill.category}`);
+
+const kplcBill = inferSmartBillCategory('KPLC Token', 'AUTO');
+const wifiBill = inferSmartBillCategory('Zuku WiFi', 'AUTO');
+const waterBill = inferSmartBillCategory('Water Bill', 'AUTO');
+console.assert(kplcBill.category === 'Utilities & Bills' && kplcBill.icon === '⚡', `KPLC should route to Utilities & Bills, got ${kplcBill.category}`);
+console.assert(wifiBill.category === 'Utilities & Bills' && waterBill.category === 'Utilities & Bills', 'WiFi & Water should route to Utilities & Bills');
+
+const explicitOverride = inferSmartBillCategory('Custom Item', 'Food & Groceries');
+console.assert(explicitOverride.category === 'Food & Groceries' && explicitOverride.icon === '🛒', 'Explicit category override should be preserved');
+
+// Target bucket 1-to-1 routing (legacy DB transactions + non-utility exclusion)
+const legacyRentTxBucket = mapExpenseToTargetBucket(
+  { category: 'Utilities & Bills', description: '⚡ House Rent (Monthly Bill — 2026-12)' },
+  { name: 'House Rent', category: 'Living Expenses' }
+);
+const legacyRentNoBillMatch = mapExpenseToTargetBucket(
+  { category: 'Utilities & Bills', description: '⚡ House Rent (Monthly Bill — 2026-12)' },
+  null
+);
+const maintBucket = mapExpenseToTargetBucket({ category: 'Bike Maintenance & Repairs', description: 'Brake pads & oil' }, null);
+const debtBucket = mapExpenseToTargetBucket({ category: 'Debt & Loan Repayments', description: 'Hustler Loan' }, null);
+
+console.assert(legacyRentTxBucket === 'Living Expenses', `Legacy Rent bill tx must map ONLY to Living Expenses, got ${legacyRentTxBucket}`);
+console.assert(legacyRentNoBillMatch === 'Living Expenses', `Legacy Rent description must map to Living Expenses even without matched bill, got ${legacyRentNoBillMatch}`);
+console.assert(maintBucket === null, `Bike Maintenance must not pollute Utilities & Bills, got ${maintBucket}`);
+console.assert(debtBucket === null, `Debt repayment must not map into Utilities, got ${debtBucket}`);
+console.log('✅ 8. Smart Recurring Bill Routing: Rent->Living Expenses, Naivas->Food & Groceries, Spiro->Fuel/EV, KPLC->Utilities, Legacy tx self-healed!');
 
 console.log('🎉 ALL SMART INTELLIGENCE ENGINE TESTS PASSED 100%!');

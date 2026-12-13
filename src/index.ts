@@ -1,6 +1,15 @@
 import { Hono } from 'hono';
 import { getCookie, setCookie } from 'hono/cookie';
-import { AppEnv, getRequestContext, inMemoryStore } from './db/supabase';
+import { AppEnv, getRequestContext, scopeQueryByOwner } from './db/supabase';
+import {
+  buildCookieOptions,
+  checkRateLimit,
+  escapeHtml,
+  generateRandomToken,
+  getClientIp,
+  isSecureRequest,
+  timingSafeEqual,
+} from './utils/security';
 import { financeRoutes, resolveEffectiveAllocationRules, getSavedAllocationRules, getRecurringBills, reconcileRecurringBillsAndTransactions, doesTransactionMatchRecurringBill, getSavedGoalHorizons, resolveGoalHorizon, getSavedMmfSettings, saveMmfSettingsCookie, ALL_USER_DATA_COOKIES, clearAllUserDataCookies } from './routes/finance';
 import { riderRoutes, classifyShiftWindow, resolveEffectiveComplianceDeadlines, resolveEffectiveMaintenanceSchedules, resolveEffectiveRiderLogs, reconcileRiderShiftLogsWithTransactions, getOdometerConfig, getStrictSaverConfig, getPlatformRemittanceConfig, getRoadsideIncidents, getWeeklyBatchPot, getWeeklyRestDays, resolveEffectiveBatchPot } from './routes/rider';
 import { traderRoutes, getSavedTraderLogs, getSavedTraderCredits, getTraderConfig } from './routes/trader';
@@ -14,7 +23,7 @@ import { renderSalariedDashboard } from './views/salariedView';
 import { renderAuthView } from './views/authView';
 import { getActiveProfile, setActiveProfile, PROFILES, ProfileMode } from './utils/profile';
 import { getPaystackConfig, isUserPaywalled } from './utils/paystack';
-import { computeSystemIntelligence, inferSmartShiftDefaults, computeSmartHoldingPot } from './utils/smartEngine';
+import { computeSystemIntelligence, inferSmartShiftDefaults, computeSmartHoldingPot, mapExpenseToTargetBucket, TargetExpenseBucket } from './utils/smartEngine';
 import {
   toDecimal,
   calculateMonthlyYield,
@@ -41,17 +50,184 @@ export const app = new Hono<{ Bindings: AppEnv }>();
 
 const USD_TO_KES = 129.0;
 const CLEAN_SLATE_EPOCH = '20261109_fresh_v1';
+const MAX_REQUEST_BODY_BYTES = 524_288; // 512 KB
+
+const CSP_HEADER = [
+  "default-src 'self'",
+  "script-src 'self' 'unsafe-inline' https://cdn.tailwindcss.com https://cdn.jsdelivr.net https://js.paystack.co",
+  "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+  "font-src 'self' https://fonts.gstatic.com data:",
+  "img-src 'self' data: blob: https:",
+  "connect-src 'self' https://*.supabase.co https://api.paystack.co https://cdn.jsdelivr.net https://tessdata.projectnaptha.com",
+  "worker-src 'self' blob: https://cdn.jsdelivr.net",
+  "frame-src 'self' https://checkout.paystack.com",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+  "frame-ancestors 'none'",
+].join('; ');
+
+function getRequestHost(c: any): string {
+  const xfh = c.req.header('x-forwarded-host');
+  if (xfh) return String(xfh).split(',')[0].trim().toLowerCase();
+  const host = c.req.header('host');
+  if (host) return String(host).trim().toLowerCase();
+  try {
+    return new URL(c.req.url).host.toLowerCase();
+  } catch {
+    return '';
+  }
+}
+
+async function extractSubmittedCsrfToken(c: any): Promise<string> {
+  const hdrToken = c.req.header('x-csrf-token');
+  if (hdrToken) return String(hdrToken).trim();
+
+  const ct = String(c.req.header('content-type') || '').toLowerCase();
+  try {
+    if (ct.includes('application/x-www-form-urlencoded')) {
+      const rawText = await c.req.raw.clone().text();
+      const params = new URLSearchParams(rawText);
+      return String(params.get('_csrf') || '').trim();
+    }
+    if (ct.includes('multipart/form-data')) {
+      const fd = await c.req.raw.clone().formData();
+      const val = fd.get('_csrf');
+      return typeof val === 'string' ? val.trim() : '';
+    }
+    if (ct.includes('application/json')) {
+      const parsed = await c.req.raw.clone().json();
+      return parsed && typeof parsed._csrf === 'string' ? parsed._csrf.trim() : '';
+    }
+  } catch {}
+  return '';
+}
+
+// 1. Global Security Headers, CSP, Body Size Limit, Rate Limiter, and CSRF Middleware
+app.use('*', async (c, next) => {
+  const method = c.req.method.toUpperCase();
+  const isMutation = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method);
+
+  // Enforce 512 KB body limit on mutations
+  if (isMutation) {
+    const contentLen = parseInt(String(c.req.header('content-length') || '0'), 10);
+    if (Number.isFinite(contentLen) && contentLen > MAX_REQUEST_BODY_BYTES) {
+      return c.text('Payload Too Large', 413);
+    }
+    if (!c.req.header('content-length')) {
+      try {
+        const buf = await c.req.raw.clone().arrayBuffer();
+        if (buf.byteLength > MAX_REQUEST_BODY_BYTES) {
+          return c.text('Payload Too Large', 413);
+        }
+      } catch {}
+    }
+
+    // General mutation rate limit (60 requests/min per IP)
+    const mutRl = checkRateLimit(`mut:${getClientIp(c)}`, 60, 60 * 1000);
+    if (!mutRl.allowed) {
+      c.header('Retry-After', String(mutRl.retryAfterSec));
+      return c.text('Too Many Requests', 429);
+    }
+
+    // Cross-site request check via Sec-Fetch-Site / Origin / Referer
+    const secFetchSite = String(c.req.header('sec-fetch-site') || '').toLowerCase().trim();
+    if (secFetchSite === 'cross-site') {
+      return c.text('Forbidden: Cross-site request blocked', 403);
+    }
+
+    const expectedHost = getRequestHost(c);
+    const originHeader = c.req.header('origin');
+    const refererHeader = c.req.header('referer');
+
+    if (originHeader && originHeader !== 'null') {
+      try {
+        const originHost = new URL(originHeader).host.toLowerCase();
+        if (expectedHost && originHost !== expectedHost) {
+          return c.text('Forbidden: Origin mismatch', 403);
+        }
+      } catch {
+        return c.text('Forbidden: Invalid Origin header', 403);
+      }
+    } else if (originHeader === 'null') {
+      return c.text('Forbidden: Null Origin blocked', 403);
+    } else if (refererHeader) {
+      try {
+        const refHost = new URL(refererHeader).host.toLowerCase();
+        if (expectedHost && refHost !== expectedHost) {
+          return c.text('Forbidden: Referer mismatch', 403);
+        }
+      } catch {
+        return c.text('Forbidden: Invalid Referer header', 403);
+      }
+    }
+
+    // Double-submit CSRF token validation
+    const cookieCsrf = getCookie(c, 'finatrack_csrf') || '';
+    const submittedCsrf = await extractSubmittedCsrfToken(c);
+    if (!cookieCsrf || !submittedCsrf || !timingSafeEqual(cookieCsrf, submittedCsrf)) {
+      return c.text('Forbidden: Invalid or missing CSRF token', 403);
+    }
+  }
+
+  // Ensure every visitor has a CSRF cookie for subsequent forms & fetch calls
+  let csrfToken = getCookie(c, 'finatrack_csrf') || '';
+  if (!/^[0-9a-f]{32,128}$/.test(csrfToken)) {
+    csrfToken = generateRandomToken(24);
+    setCookie(c, 'finatrack_csrf', csrfToken, buildCookieOptions(c, { httpOnly: false, maxAge: 60 * 60 * 24 * 7 }));
+  }
+
+  await next();
+
+  // Inject CSRF meta tag & hidden _csrf inputs into HTML responses
+  const contentType = c.res.headers.get('content-type') || '';
+  if (contentType.toLowerCase().includes('text/html') && c.res.status >= 200 && c.res.status < 300) {
+    try {
+      const originalHtml = await c.res.text();
+      const safeCsrf = escapeHtml(csrfToken);
+      let patched = originalHtml.replace(
+        '</head>',
+        `    <meta name="csrf-token" content="${safeCsrf}">\n</head>`
+      );
+      patched = patched.replace(
+        /(<form\b[^>]*\bmethod\s*=\s*["']?post["']?[^>]*>)/gi,
+        `$1\n<input type="hidden" name="_csrf" value="${safeCsrf}">`
+      );
+      const nextHeaders = new Headers(c.res.headers);
+      nextHeaders.delete('content-length');
+      c.res = new Response(patched, {
+        status: c.res.status,
+        statusText: c.res.statusText,
+        headers: nextHeaders,
+      });
+    } catch {}
+  }
+
+  // Apply security headers to every response
+  c.res.headers.set('X-Frame-Options', 'DENY');
+  c.res.headers.set('X-Content-Type-Options', 'nosniff');
+  c.res.headers.set('Referrer-Policy', 'strict-origin-when-cross-origin');
+  c.res.headers.set('Permissions-Policy', 'geolocation=(), microphone=(), payment=(self), camera=(self)');
+  c.res.headers.set('Cross-Origin-Opener-Policy', 'same-origin');
+  c.res.headers.set('X-XSS-Protection', '0');
+  c.res.headers.set('Content-Security-Policy', CSP_HEADER);
+  if (isSecureRequest(c)) {
+    c.res.headers.set('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  }
+  if (!c.res.headers.has('Cache-Control')) {
+    c.res.headers.set('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+  }
+});
 
 app.use('*', async (c, next) => {
   const currentEpoch = getCookie(c, 'finatrack_clean_epoch');
   if (currentEpoch !== CLEAN_SLATE_EPOCH) {
     const hasStaleCookies = ALL_USER_DATA_COOKIES.some((name) => Boolean(getCookie(c, name)));
     clearAllUserDataCookies(c);
-    setCookie(c, 'finatrack_clean_epoch', CLEAN_SLATE_EPOCH, {
-      path: '/',
+    setCookie(c, 'finatrack_clean_epoch', CLEAN_SLATE_EPOCH, buildCookieOptions(c, {
       maxAge: 60 * 60 * 24 * 365,
-      sameSite: 'Lax',
-    });
+      httpOnly: true,
+    }));
     if (hasStaleCookies && c.req.method === 'GET' && ['/', '/rider', '/trader', '/salaried'].includes(c.req.path)) {
       return c.redirect(`${c.req.path}?toast=${encodeURIComponent('✨ Fresh Start Active: All previous data cleared!')}&reset_ls=1`, 303);
     }
@@ -325,9 +501,9 @@ app.get('/', async (c) => {
   let riderLogs: any[] = [];
   let complianceDeadlines: any[] = [];
 
-  if (userId || isLoggedIn) {
+  if (userId && isLoggedIn) {
     try {
-      const filterByUser = (q: any) => userId ? q.eq('user_id', userId) : q;
+      const filterByUser = (q: any) => scopeQueryByOwner(q, userId);
       const [accRes, txRes, goalRes, bgtRes, debtRes, billRes, ruleRes, logRes, compRes] = await Promise.all([
         filterByUser(supabase.from('accounts').select('*')).order('created_at', { ascending: true }),
         filterByUser(supabase.from('transactions').select('*')).order('date', { ascending: false }).order('created_at', { ascending: false }).limit(100),
@@ -361,28 +537,6 @@ app.get('/', async (c) => {
       complianceDeadlines = [];
     }
 
-    if (accounts.length === 0) {
-      try {
-        const { data: anyAccs } = await supabase.from('accounts').select('*').order('created_at', { ascending: true });
-        accounts = (anyAccs && anyAccs.length > 0) ? anyAccs : (inMemoryStore.accounts || []);
-      } catch (e) {
-        accounts = inMemoryStore.accounts || [];
-      }
-    }
-
-    if (userId && transactions.length === 0 && goals.length === 0 && riderLogs.length === 0) {
-      try {
-        const [anyTx, anyGoals, anyLogs] = await Promise.all([
-          supabase.from('transactions').select('*').is('user_id', null).order('date', { ascending: false }).order('created_at', { ascending: false }).limit(100),
-          supabase.from('goals').select('*').is('user_id', null).order('created_at', { ascending: true }),
-          supabase.from('rider_logs').select('*').is('user_id', null),
-        ]);
-        if (anyTx?.data?.length) transactions = sortTransactionsLatestFirst(anyTx.data);
-        if (anyGoals?.data?.length) goals = anyGoals.data;
-        if (anyLogs?.data?.length) riderLogs = anyLogs.data;
-      } catch (e) {}
-    }
-
     const legacyDummyGoalTitles = new Set([
       '55" 4K Smart TV',
       '4-Burner Gas Cooker & Oven',
@@ -395,7 +549,7 @@ app.get('/', async (c) => {
     if (untouchedDummyIds.length > 0) {
       goals = goals.filter((g: any) => !untouchedDummyIds.includes(g.id));
       try {
-        await supabase.from('goals').delete().in('id', untouchedDummyIds);
+        await scopeQueryByOwner(supabase.from('goals').delete().in('id', untouchedDummyIds), userId);
       } catch (e) {}
     }
 
@@ -419,15 +573,10 @@ app.get('/', async (c) => {
   } else {
     allocationRules = [];
 
-    // Fetch guest accounts from database so Finance Hub and Rider Hub are 100% in sync
+    // Fetch strictly guest accounts (user_id IS NULL)
     try {
       const { data: guestAccs } = await supabase.from('accounts').select('*').is('user_id', null).order('created_at', { ascending: true });
-      if (guestAccs && guestAccs.length > 0) {
-        accounts = guestAccs;
-      } else {
-        const { data: anyAccs } = await supabase.from('accounts').select('*').order('created_at', { ascending: true });
-        accounts = anyAccs || [];
-      }
+      accounts = guestAccs || [];
     } catch (e) {
       accounts = [];
     }
@@ -532,7 +681,18 @@ app.get('/', async (c) => {
     return false;
   };
   const txs = (rawSyncedTxs || []).filter((t: any) => !isMmfOrSavingsInterestTx(t));
-  const totalRecurringBillsKes = reconciledRecurringBills.reduce((s, b) => s + Number(b.amount || 0), 0);
+  const recurringByBucket: Record<TargetExpenseBucket, number> = {
+    'Living Expenses': 0,
+    'Food & Groceries': 0,
+    'Fuel & Petrol / EV Swaps': 0,
+    'Utilities & Bills': 0,
+  };
+  for (const b of reconciledRecurringBills) {
+    const bucket = mapExpenseToTargetBucket({ category: b.category, description: b.name }, b);
+    if (bucket) {
+      recurringByBucket[bucket] += Number(b.amount || 0);
+    }
+  }
 
   const todayIsoStr = today.toISOString().slice(0, 10);
 
@@ -568,11 +728,15 @@ app.get('/', async (c) => {
   const targetExpMonthly = bgtMap.get('TARGET_EXPENSE_MONTHLY') || 25000;
   const targetExpYearly = bgtMap.get('TARGET_EXPENSE_YEARLY') || 300000;
 
-  const catLimitLiving = bgtMap.get('Living Expenses') || 8000;
-  const catLimitFood = bgtMap.get('Food & Groceries') || 6000;
-  const catLimitFuel = bgtMap.get('Fuel & Petrol') || bgtMap.get('Fuel & Petrol / EV Swaps') || 7000;
+  const savedLivingLimit = bgtMap.get('Living Expenses') || 0;
+  const savedFoodLimit = bgtMap.get('Food & Groceries') || 0;
+  const savedFuelLimit = bgtMap.get('Fuel & Petrol') || bgtMap.get('Fuel & Petrol / EV Swaps') || 0;
   const savedBillsLimit = bgtMap.get('Utilities & Bills') || 0;
-  const catLimitBills = savedBillsLimit > 0 ? Math.max(savedBillsLimit, totalRecurringBillsKes) : (totalRecurringBillsKes || 4000);
+
+  const catLimitLiving = savedLivingLimit > 0 ? Math.max(savedLivingLimit, recurringByBucket['Living Expenses']) : (recurringByBucket['Living Expenses'] || 8000);
+  const catLimitFood = savedFoodLimit > 0 ? Math.max(savedFoodLimit, recurringByBucket['Food & Groceries']) : (recurringByBucket['Food & Groceries'] || 6000);
+  const catLimitFuel = savedFuelLimit > 0 ? Math.max(savedFuelLimit, recurringByBucket['Fuel & Petrol / EV Swaps']) : (recurringByBucket['Fuel & Petrol / EV Swaps'] || 7000);
+  const catLimitBills = savedBillsLimit > 0 ? Math.max(savedBillsLimit, recurringByBucket['Utilities & Bills']) : (recurringByBucket['Utilities & Bills'] || 4000);
 
   let weeklyIncome = 0;
   let weeklyExpenses = 0;
@@ -648,23 +812,25 @@ app.get('/', async (c) => {
     { name: 'Utilities & Bills', icon: '⚡', limit: catLimitBills },
   ];
 
+  const spentByTargetBucket: Record<TargetExpenseBucket, number> = {
+    'Living Expenses': 0,
+    'Food & Groceries': 0,
+    'Fuel & Petrol / EV Swaps': 0,
+    'Utilities & Bills': 0,
+  };
+  for (const t of txs) {
+    if (isTransferTransaction(t) || t.transaction_type !== 'EXPENSE' || !(t.date || '').startsWith(currentMonth)) {
+      continue;
+    }
+    const matchedBill = reconciledRecurringBills.find((b) => doesTransactionMatchRecurringBill(t, b, currentMonth)) || null;
+    const bucket = mapExpenseToTargetBucket(t, matchedBill);
+    if (bucket) {
+      spentByTargetBucket[bucket] += Number(t.amount || 0);
+    }
+  }
+
   const categoryBudgets = defaultCategories.map(cat => {
-    const spent = txs
-      .filter((t) => {
-        if (isTransferTransaction(t) || t.transaction_type !== 'EXPENSE' || !(t.date || '').startsWith(currentMonth)) {
-          return false;
-        }
-        const tCat = (t.category || '').toLowerCase();
-        if (tCat === cat.name.toLowerCase()) return true;
-        if (cat.name.includes('Fuel') && (tCat.includes('fuel') || tCat.includes('petrol') || tCat.includes('battery') || tCat.includes('ev swap'))) {
-          return true;
-        }
-        if (cat.name === 'Utilities & Bills' && (tCat.startsWith('utility:') || tCat.includes('utilities') || tCat.includes('bill') || reconciledRecurringBills.some((b) => doesTransactionMatchRecurringBill(t, b, currentMonth)))) {
-          return true;
-        }
-        return false;
-      })
-      .reduce((sum, t) => sum + Number(t.amount || 0), 0);
+    const spent = spentByTargetBucket[cat.name as TargetExpenseBucket] || 0;
 
     return {
       category: cat.name,
@@ -710,7 +876,7 @@ app.get('/', async (c) => {
         for (const legacyTx of dbAccTxs) {
           if (legacyTx.id && !String(legacyTx.id).startsWith('auto-mmf-')) {
             try {
-              await supabase.from('transactions').delete().eq('id', legacyTx.id);
+              await scopeQueryByOwner(supabase.from('transactions').delete().eq('id', legacyTx.id), userId);
             } catch (e) {}
           }
         }
@@ -933,7 +1099,12 @@ app.get('/', async (c) => {
   const categoryTotals: Record<string, number> = {};
   for (const t of txs) {
     if (!isTransferTransaction(t) && t.transaction_type === 'EXPENSE' && t.date && t.date.startsWith(currentMonth)) {
-      const cat = t.category || 'Living Expenses';
+      let cat = t.category || 'Living Expenses';
+      const lowerCat = String(cat).toLowerCase().trim();
+      if (lowerCat === 'utilities & bills' || lowerCat.startsWith('utility:') || lowerCat.includes('utilities')) {
+        const matchedBill = reconciledRecurringBills.find((b) => doesTransactionMatchRecurringBill(t, b, currentMonth)) || null;
+        cat = mapExpenseToTargetBucket(t, matchedBill) || cat;
+      }
       categoryTotals[cat] = (categoryTotals[cat] || 0) + Number(t.amount || 0);
     }
   }
@@ -1029,14 +1200,14 @@ app.get('/', async (c) => {
     unified_timeline: unifiedTimeline,
     usd_to_kes: USD_TO_KES,
     current_currency: userCurrency,
-    has_quick_pin: Boolean(getCookie(c, 'finatrack_quick_pin')),
+    has_quick_pin: Boolean(getCookie(c, 'finatrack_quick_pin_hash')),
     toast,
     username,
     is_logged_in: isLoggedIn,
     active_profile: getActiveProfile(c),
   });
 
-  c.header('Cache-Control', 'no-cache, no-store, must-revalidate');
+  c.header('Cache-Control', 'no-store, no-cache, must-revalidate, private');
   return c.html(html);
 });
 
@@ -1083,31 +1254,6 @@ app.get('/rider', async (c) => {
       financing = [];
       allocationRules = [];
     }
-
-    if (accounts.length === 0) {
-      try {
-        const { data: anyAccs } = await supabase.from('accounts').select('*').order('created_at', { ascending: true });
-        accounts = (anyAccs && anyAccs.length > 0) ? anyAccs : (inMemoryStore.accounts || []);
-      } catch (e) {
-        accounts = inMemoryStore.accounts || [];
-      }
-    }
-
-    if (bikes.length === 0) {
-      try {
-        const { data: anyBikes } = await supabase.from('bikes').select('*');
-        bikes = (anyBikes && anyBikes.length > 0) ? anyBikes : (inMemoryStore.bikes || []);
-      } catch (e) {
-        bikes = inMemoryStore.bikes || [];
-      }
-    }
-
-    if (logs.length === 0) {
-      try {
-        const { data: anyLogs } = await supabase.from('rider_logs').select('*').is('user_id', null).order('date', { ascending: false });
-        if (anyLogs && anyLogs.length > 0) logs = anyLogs;
-      } catch (e) {}
-    }
   } else {
     try {
       const [guestCompRes, guestLogsRes, guestMaintRes, guestAccRes, guestBikesRes] = await Promise.all([
@@ -1122,21 +1268,12 @@ app.get('/rider', async (c) => {
       maintenance = guestMaintRes?.data || [];
       accounts = guestAccRes?.data || [];
       bikes = guestBikesRes?.data || [];
-
-      if (accounts.length === 0) {
-        const { data: anyAccs } = await supabase.from('accounts').select('*').order('created_at', { ascending: true });
-        accounts = (anyAccs && anyAccs.length > 0) ? anyAccs : (inMemoryStore.accounts || []);
-      }
-      if (bikes.length === 0) {
-        const { data: anyBikes } = await supabase.from('bikes').select('*');
-        bikes = (anyBikes && anyBikes.length > 0) ? anyBikes : (inMemoryStore.bikes || []);
-      }
     } catch (e) {
       compliance = [];
       logs = [];
       maintenance = [];
-      accounts = inMemoryStore.accounts || [];
-      bikes = inMemoryStore.bikes || [];
+      accounts = [];
+      bikes = [];
     }
   }
 
@@ -1251,7 +1388,7 @@ app.get('/rider', async (c) => {
   const platformRemittanceConfig = getPlatformRemittanceConfig(c);
 
   const paystackCfg = getPaystackConfig(c);
-  const userIdentifier = email || getCookie(c, 'finatrack_email') || username || '';
+  const userIdentifier = email || (isLoggedIn ? username : '') || '';
   const isPaywalled = isUserPaywalled(userIdentifier, paystackCfg);
 
   const todayRiderIso = new Date().toISOString().slice(0, 10);
@@ -1334,7 +1471,7 @@ app.get('/rider', async (c) => {
     platform_remittance: platformRemittanceConfig,
     weekly_batch_pot: syncedBatchPot,
     smart_holding_pot: riderSmartHoldingPot,
-    has_quick_pin: Boolean(getCookie(c, 'finatrack_quick_pin')),
+    has_quick_pin: Boolean(getCookie(c, 'finatrack_quick_pin_hash')),
     time_intelligence: timeIntelligence,
     maintenance_schedules: resolveEffectiveMaintenanceSchedules(c, maintenance),
     compliance_deadlines: resolveEffectiveComplianceDeadlines(c, compliance),
@@ -1364,22 +1501,22 @@ app.get('/rider', async (c) => {
 // ------------------------------------------------------------------------------
 app.get('/login', (c) => {
   const toast = c.req.query('toast') || '';
-  const hasQuickPin = Boolean(getCookie(c, 'finatrack_quick_pin'));
-  c.header('Cache-Control', 'no-cache, no-store, must-revalidate');
+  const hasQuickPin = Boolean(getCookie(c, 'finatrack_quick_pin_hash'));
+  c.header('Cache-Control', 'no-store, no-cache, must-revalidate, private');
   return c.html(renderAuthView({ mode: 'login', toast, has_quick_pin: hasQuickPin }));
 });
 
 app.get('/signup', (c) => {
   const toast = c.req.query('toast') || '';
-  const hasQuickPin = Boolean(getCookie(c, 'finatrack_quick_pin'));
-  c.header('Cache-Control', 'no-cache, no-store, must-revalidate');
+  const hasQuickPin = Boolean(getCookie(c, 'finatrack_quick_pin_hash'));
+  c.header('Cache-Control', 'no-store, no-cache, must-revalidate, private');
   return c.html(renderAuthView({ mode: 'signup', toast, has_quick_pin: hasQuickPin }));
 });
 
 app.get('/auth', (c) => {
   const toast = c.req.query('toast') || '';
-  const hasQuickPin = Boolean(getCookie(c, 'finatrack_quick_pin'));
-  c.header('Cache-Control', 'no-cache, no-store, must-revalidate');
+  const hasQuickPin = Boolean(getCookie(c, 'finatrack_quick_pin_hash'));
+  c.header('Cache-Control', 'no-store, no-cache, must-revalidate, private');
   return c.html(renderAuthView({ mode: 'login', toast, has_quick_pin: hasQuickPin }));
 });
 
@@ -1387,7 +1524,7 @@ app.get('/auth', (c) => {
 // 4. MAMA MBOGA & MICRO-SHOP DASHBOARD (GET /trader)
 // ------------------------------------------------------------------------------
 app.get('/trader', async (c) => {
-  const { userId, username, isLoggedIn } = await getRequestContext(c);
+  const { username, isLoggedIn } = await getRequestContext(c);
   const toast = c.req.query('toast') || '';
   const traderConfig = getTraderConfig(c);
   const traderLogs = getSavedTraderLogs(c);
@@ -1395,7 +1532,7 @@ app.get('/trader', async (c) => {
   const userCurrency = getCookie(c, 'finatrack_currency') === 'USD' ? 'USD' : 'Ksh';
 
   const html = renderTraderDashboard({
-    username: username || 'Dennis',
+    username: username || 'Guest',
     is_logged_in: isLoggedIn,
     trader_config: traderConfig,
     trader_logs: traderLogs,
@@ -1404,7 +1541,7 @@ app.get('/trader', async (c) => {
     current_currency: userCurrency,
   });
 
-  c.header('Cache-Control', 'no-cache, no-store, must-revalidate');
+  c.header('Cache-Control', 'no-store, no-cache, must-revalidate, private');
   return c.html(html);
 });
 
@@ -1419,30 +1556,22 @@ app.get('/salaried', async (c) => {
 
   let accounts: any[] = [];
   try {
-    const accQuery = userId ? supabase.from('accounts').select('*').eq('user_id', userId) : supabase.from('accounts').select('*').is('user_id', null);
+    const accQuery = scopeQueryByOwner(supabase.from('accounts').select('*'), userId);
     const { data: accData } = await accQuery.order('created_at', { ascending: true });
     accounts = (accData && accData.length > 0) ? accData : [];
-    if (accounts.length === 0) {
-      const { data: anyAccs } = await supabase.from('accounts').select('*').order('created_at', { ascending: true });
-      accounts = anyAccs || [];
-    }
   } catch (e) {
     accounts = [];
   }
 
-  const { data: dbRules } = userId
-    ? await supabase.from('allocation_rules').select('*').eq('user_id', userId)
-    : await supabase.from('allocation_rules').select('*').is('user_id', null);
-  const { data: dbDebts } = userId
-    ? await supabase.from('debts').select('*').eq('user_id', userId)
-    : await supabase.from('debts').select('*').is('user_id', null);
+  const { data: dbRules } = await scopeQueryByOwner(supabase.from('allocation_rules').select('*'), userId);
+  const { data: dbDebts } = await scopeQueryByOwner(supabase.from('debts').select('*'), userId);
   const rules = resolveEffectiveAllocationRules(c, dbRules || []);
   const salariedLoans = resolveEffectiveSalariedLoans(c, dbDebts || []);
 
   const totalBal = (accounts || []).reduce((sum: number, a: any) => sum + Number(a.balance || 0), 0);
 
   const html = renderSalariedDashboard({
-    username: username || 'Dennis',
+    username: username || 'Guest',
     is_logged_in: isLoggedIn,
     salaried_config: salariedConfig,
     total_balance: totalBal,
@@ -1453,7 +1582,7 @@ app.get('/salaried', async (c) => {
     salaried_loans: salariedLoans,
   });
 
-  c.header('Cache-Control', 'no-cache, no-store, must-revalidate');
+  c.header('Cache-Control', 'no-store, no-cache, must-revalidate, private');
   return c.html(html);
 });
 
@@ -1484,16 +1613,15 @@ app.route('/', authRoutes);
 
 // Graceful Edge Error Boundary Handler
 app.onError((err, c) => {
-  console.error('⚠️ Finatrack Graceful Route Error Boundary:', err);
+  console.error('⚠️ Finatrack Graceful Route Error Boundary:', err?.message || err);
   if (c.req.path === '/rider' && c.req.method === 'GET') {
-    const fallbackBikes = inMemoryStore.bikes || [];
     return c.html(renderRiderDashboard({
-      active_bike: fallbackBikes[0] || null,
-      bikes: fallbackBikes,
-      accounts: inMemoryStore.accounts || [],
-      username: getCookie(c, 'finatrack_user') || 'Member',
-      email: getCookie(c, 'finatrack_email') || '',
-      is_logged_in: Boolean(getCookie(c, 'sb-access-token')),
+      active_bike: null,
+      bikes: [],
+      accounts: [],
+      username: 'Guest',
+      email: '',
+      is_logged_in: false,
       active_profile: 'RIDER',
     }));
   }
