@@ -1,8 +1,9 @@
 import { sortTransactionsLatestFirst } from '../utils/math';
+import { escapeHtml } from '../utils/security';
 
 export function renderFinancialStatement(data: any): string {
   const {
-    username = 'Dennis',
+    username = 'Member',
     accounts = [],
     transactions = [],
     goals = [],
@@ -41,7 +42,7 @@ export function renderFinancialStatement(data: any): string {
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Financial Statement - ${username} - ${statement_ref}</title>
+    <title>Financial Statement - ${escapeHtml(username)} - ${escapeHtml(statement_ref)}</title>
     <script>
         (function() {
             var theme = localStorage.getItem('theme');
@@ -128,9 +129,9 @@ export function renderFinancialStatement(data: any): string {
                 <p class="text-xs text-slate-500 dark:text-slate-400 mt-1">Verified Personal Finance, Multi-Account &amp; Credit Intelligence Statement</p>
             </div>
             <div class="text-left sm:text-right text-xs space-y-1">
-                <p class="font-bold text-slate-900 dark:text-white">Ref: <span class="font-mono text-emerald-700 dark:text-emerald-400">${statement_ref}</span></p>
-                <p class="text-slate-600 dark:text-slate-300">Date Issued: <strong>${statement_date}</strong></p>
-                <p class="text-slate-600 dark:text-slate-300">Account Holder: <strong>${username}</strong></p>
+                <p class="font-bold text-slate-900 dark:text-white">Ref: <span class="font-mono text-emerald-700 dark:text-emerald-400">${escapeHtml(statement_ref)}</span></p>
+                <p class="text-slate-600 dark:text-slate-300">Date Issued: <strong>${escapeHtml(statement_date)}</strong></p>
+                <p class="text-slate-600 dark:text-slate-300">Account Holder: <strong>${escapeHtml(username)}</strong></p>
             </div>
         </div>
 
@@ -188,9 +189,9 @@ export function renderFinancialStatement(data: any): string {
                     <tbody class="divide-y divide-slate-200 dark:divide-slate-800">
                         ${accounts.map((a: any) => `
                         <tr>
-                            <td class="py-2.5 px-4 font-bold text-slate-900 dark:text-white">${a.name}</td>
-                            <td class="py-2.5 px-4"><span class="px-2 py-0.5 bg-slate-100 dark:bg-slate-800 rounded text-[10px] font-semibold">${a.account_type}</span></td>
-                            <td class="py-2.5 px-4 font-mono text-slate-600 dark:text-slate-400">${a.account_number || 'N/A'}</td>
+                            <td class="py-2.5 px-4 font-bold text-slate-900 dark:text-white">${escapeHtml(a.name)}</td>
+                            <td class="py-2.5 px-4"><span class="px-2 py-0.5 bg-slate-100 dark:bg-slate-800 rounded text-[10px] font-semibold">${escapeHtml(a.account_type)}</span></td>
+                            <td class="py-2.5 px-4 font-mono text-slate-600 dark:text-slate-400">${escapeHtml(a.account_number || 'N/A')}</td>
                             <td class="py-2.5 px-4 font-bold ${a.interest_rate_p_a > 0 ? 'text-amber-700 dark:text-amber-400' : 'text-slate-400'}">${a.interest_rate_p_a > 0 ? a.interest_rate_p_a + '% p.a.' : '—'}</td>
                             <td class="py-2.5 px-4 text-right font-black text-slate-900 dark:text-white privacy-amount">${formatKes(a.balance)}</td>
                         </tr>`).join('')}
@@ -232,7 +233,7 @@ export function renderFinancialStatement(data: any): string {
                           const isLong = g.horizon === 'LONG_TERM';
                           return `
                         <tr>
-                            <td class="py-2.5 px-4 font-bold text-slate-900 dark:text-white">${g.title}</td>
+                            <td class="py-2.5 px-4 font-bold text-slate-900 dark:text-white">${escapeHtml(g.title)}</td>
                             <td class="py-2.5 px-4">
                                 <span class="px-2 py-0.5 rounded text-[10px] font-extrabold ${isLong ? 'bg-indigo-100 dark:bg-indigo-950 text-indigo-800 dark:text-indigo-300' : 'bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300'}">
                                     ${isLong ? '🏛️ LONG-TERM' : '⚡ SHORT-TERM'}
@@ -288,7 +289,7 @@ export function renderFinancialStatement(data: any): string {
                           const isBorrowed = d.debt_type === 'I_OWE';
                           return `
                         <tr>
-                            <td class="py-2.5 px-4 font-bold text-slate-900 dark:text-white">${d.person_name}</td>
+                            <td class="py-2.5 px-4 font-bold text-slate-900 dark:text-white">${escapeHtml(d.person_name)}</td>
                             <td class="py-2.5 px-4">
                                 <span class="px-2 py-0.5 rounded text-[10px] font-extrabold ${isBorrowed ? 'bg-rose-100 dark:bg-rose-950 text-rose-800 dark:text-rose-300' : 'bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300'}">
                                     ${isBorrowed ? 'BORROWED (I OWE)' : 'CREDITED (OWED TO ME)'}
@@ -319,20 +320,20 @@ export function renderFinancialStatement(data: any): string {
                             <th class="py-2.5 px-4">Type</th>
                             <th class="py-2.5 px-4">Category</th>
                             <th class="py-2.5 px-4">Description</th>
-                            <th class="py-2.5 px-4 text-right">Amount (${currency})</th>
+                            <th class="py-2.5 px-4 text-right">Amount (${escapeHtml(currency)})</th>
                         </tr>
                     </thead>
                     <tbody class="divide-y divide-slate-200 dark:divide-slate-800">
                         ${sortTransactionsLatestFirst(transactions).length > 0 ? sortTransactionsLatestFirst(transactions).slice(0, 50).map((t: any) => `
                         <tr>
-                            <td class="py-2 px-4 font-medium text-slate-600 dark:text-slate-400">${t.date}</td>
+                            <td class="py-2 px-4 font-medium text-slate-600 dark:text-slate-400">${escapeHtml(t.date)}</td>
                             <td class="py-2 px-4">
                                 <span class="px-2 py-0.5 rounded text-[10px] font-bold ${t.transaction_type === 'TRANSFER' ? 'bg-blue-100 dark:bg-blue-950 text-blue-800 dark:text-blue-300' : (t.transaction_type === 'INCOME' ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300' : 'bg-rose-100 dark:bg-rose-950 text-rose-800 dark:text-rose-300')}">
-                                    ${t.transaction_type}
+                                    ${escapeHtml(t.transaction_type)}
                                 </span>
                             </td>
-                            <td class="py-2 px-4 font-medium text-slate-700 dark:text-slate-300">${t.category}</td>
-                            <td class="py-2 px-4 text-slate-600 dark:text-slate-400 truncate max-w-xs">${t.description || '—'}</td>
+                            <td class="py-2 px-4 font-medium text-slate-700 dark:text-slate-300">${escapeHtml(t.category)}</td>
+                            <td class="py-2 px-4 text-slate-600 dark:text-slate-400 truncate max-w-xs">${escapeHtml(t.description || '—')}</td>
                             <td class="py-2 px-4 text-right font-bold privacy-amount ${t.transaction_type === 'TRANSFER' ? 'text-blue-700 dark:text-blue-400' : (t.transaction_type === 'INCOME' ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-700 dark:text-rose-400')}">
                                 ${t.transaction_type === 'TRANSFER' ? '⇄ ' : (t.transaction_type === 'INCOME' ? '+' : '-')}${formatKes(t.amount)}
                             </td>

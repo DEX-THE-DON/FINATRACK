@@ -1,8 +1,8 @@
 import { Hono } from 'hono';
 import { getCookie, setCookie } from 'hono/cookie';
-import { AppEnv, getRequestContext } from '../db/supabase';
+import { AppEnv, getRequestContext, scopeQueryByOwner } from '../db/supabase';
 import { toDecimal } from '../utils/math';
-import { Decimal } from 'decimal.js';
+import { buildCookieOptions, parseSafeAmount, parseSafeDate, sanitizeText } from '../utils/security';
 
 export const traderRoutes = new Hono<{ Bindings: AppEnv }>();
 
@@ -59,11 +59,10 @@ export function getSavedTraderLogs(c: any): TraderCloseoutLog[] {
 
 export function saveTraderLogsCookie(c: any, logs: TraderCloseoutLog[]): void {
   try {
-    setCookie(c, 'finatrack_trader_logs', encodeURIComponent(JSON.stringify(logs.slice(0, 100))), {
-      path: '/',
+    setCookie(c, 'finatrack_trader_logs', encodeURIComponent(JSON.stringify(logs.slice(0, 100))), buildCookieOptions(c, {
       maxAge: 60 * 60 * 24 * 365,
-      sameSite: 'Lax',
-    });
+      httpOnly: true,
+    }));
   } catch (e) {}
 }
 
@@ -80,11 +79,10 @@ export function getSavedTraderCredits(c: any): TraderCustomerCredit[] {
 
 export function saveTraderCreditsCookie(c: any, credits: TraderCustomerCredit[]): void {
   try {
-    setCookie(c, 'finatrack_trader_credits', encodeURIComponent(JSON.stringify(credits.slice(0, 100))), {
-      path: '/',
+    setCookie(c, 'finatrack_trader_credits', encodeURIComponent(JSON.stringify(credits.slice(0, 100))), buildCookieOptions(c, {
       maxAge: 60 * 60 * 24 * 365,
-      sameSite: 'Lax',
-    });
+      httpOnly: true,
+    }));
   } catch (e) {}
 }
 
@@ -108,11 +106,10 @@ export function getTraderConfig(c: any): TraderConfig {
 
 export function saveTraderConfigCookie(c: any, config: TraderConfig): void {
   try {
-    setCookie(c, 'finatrack_trader_config', encodeURIComponent(JSON.stringify(config)), {
-      path: '/',
+    setCookie(c, 'finatrack_trader_config', encodeURIComponent(JSON.stringify(config)), buildCookieOptions(c, {
       maxAge: 60 * 60 * 24 * 365,
-      sameSite: 'Lax',
-    });
+      httpOnly: true,
+    }));
   } catch (e) {}
 }
 
@@ -123,16 +120,16 @@ traderRoutes.post('/trader/closeout', async (c) => {
   const { supabase, userId } = await getRequestContext(c);
   const body = await c.req.parseBody();
 
-  const date = String(body['date'] || new Date().toISOString().slice(0, 10));
-  const grossSales = Math.max(0, parseFloat(String(body['gross_sales'] || '0.0')) || 0);
-  const restockFund = Math.max(0, parseFloat(String(body['restock_fund'] || '0.0')) || 0);
-  const kanjoFee = Math.max(0, parseFloat(String(body['kanjo_fee'] || '0.0')) || 0);
-  const porterFee = Math.max(0, parseFloat(String(body['porter_fee'] || '0.0')) || 0);
-  const packagingFee = Math.max(0, parseFloat(String(body['packaging_fee'] || '0.0')) || 0);
-  const airtimeFee = Math.max(0, parseFloat(String(body['airtime_fee'] || '0.0')) || 0);
-  const miscFee = Math.max(0, parseFloat(String(body['misc_fee'] || '0.0')) || 0);
-  const spoilageKes = Math.max(0, parseFloat(String(body['spoilage_kes'] || '0.0')) || 0);
-  const notes = String(body['notes'] || '').trim();
+  const date = parseSafeDate(body['date']);
+  const grossSales = parseSafeAmount(body['gross_sales']);
+  const restockFund = parseSafeAmount(body['restock_fund']);
+  const kanjoFee = parseSafeAmount(body['kanjo_fee']);
+  const porterFee = parseSafeAmount(body['porter_fee']);
+  const packagingFee = parseSafeAmount(body['packaging_fee']);
+  const airtimeFee = parseSafeAmount(body['airtime_fee']);
+  const miscFee = parseSafeAmount(body['misc_fee']);
+  const spoilageKes = parseSafeAmount(body['spoilage_kes']);
+  const notes = sanitizeText(body['notes'], 300);
 
   const totalExpenses = kanjoFee + porterFee + packagingFee + airtimeFee + miscFee;
   // Pure Net = Gross Sales - (Inventory Restock Fund + Daily Operating Stall Expenses)
@@ -163,13 +160,9 @@ traderRoutes.post('/trader/closeout', async (c) => {
 
   // 2. Also record as an income transaction for net profit into Till / Cash account
   try {
-    const accQuery = userId ? supabase.from('accounts').select('*').eq('user_id', userId) : supabase.from('accounts').select('*').is('user_id', null);
-    let { data: accounts } = await accQuery.order('created_at', { ascending: true });
-    if (!accounts || accounts.length === 0) {
-      const { data: anyAccs } = await supabase.from('accounts').select('*').order('created_at', { ascending: true });
-      accounts = anyAccs || [];
-    }
-    const tillAcc = (accounts || []).find((a: any) => a.account_type === 'MOBILE_MONEY' || a.name.toLowerCase().includes('till') || a.account_type === 'CASH') || (accounts || [])[0];
+    const accQuery = scopeQueryByOwner(supabase.from('accounts').select('*'), userId);
+    const { data: accounts } = await accQuery.order('created_at', { ascending: true });
+    const tillAcc = (accounts || []).find((a: any) => a.account_type === 'MOBILE_MONEY' || String(a.name || '').toLowerCase().includes('till') || a.account_type === 'CASH') || (accounts || [])[0];
 
     if (tillAcc && netProfit > 0) {
       await supabase.from('transactions').insert({
@@ -200,12 +193,12 @@ traderRoutes.post('/trader/credit/add', async (c) => {
   const { userId } = await getRequestContext(c);
   const body = await c.req.parseBody();
 
-  const customerName = String(body['customer_name'] || '').trim();
-  const phone = String(body['phone'] || '').trim();
-  const items = String(body['items'] || '').trim();
-  const amount = Math.max(0, parseFloat(String(body['amount'] || '0.0')) || 0);
-  const dueDate = String(body['due_date'] || '');
-  const notes = String(body['notes'] || '').trim();
+  const customerName = sanitizeText(body['customer_name'], 120);
+  const phone = sanitizeText(body['phone'], 30);
+  const items = sanitizeText(body['items'], 200);
+  const amount = parseSafeAmount(body['amount']);
+  const dueDate = body['due_date'] ? parseSafeDate(body['due_date']) : '';
+  const notes = sanitizeText(body['notes'], 300);
 
   if (!customerName || amount <= 0) {
     return c.redirect('/trader?toast=Please+enter+customer+name+and+valid+amount', 303);
@@ -236,7 +229,7 @@ traderRoutes.post('/trader/credit/settle/:id', async (c) => {
   const { supabase, userId } = await getRequestContext(c);
   const id = c.req.param('id');
   const body = await c.req.parseBody();
-  const paidAmt = parseFloat(String(body['amount'] || '0.0')) || 0;
+  const paidAmt = parseSafeAmount(body['amount']);
 
   const savedCredits = getSavedTraderCredits(c);
   const credit = savedCredits.find(cr => String(cr.id) === String(id));
@@ -249,12 +242,8 @@ traderRoutes.post('/trader/credit/settle/:id', async (c) => {
 
     // Optionally credit Till / Cash account
     try {
-      const accQuery = userId ? supabase.from('accounts').select('*').eq('user_id', userId) : supabase.from('accounts').select('*').is('user_id', null);
-      let { data: accounts } = await accQuery.order('created_at', { ascending: true });
-      if (!accounts || accounts.length === 0) {
-        const { data: anyAccs } = await supabase.from('accounts').select('*').order('created_at', { ascending: true });
-        accounts = anyAccs || [];
-      }
+      const accQuery = scopeQueryByOwner(supabase.from('accounts').select('*'), userId);
+      const { data: accounts } = await accQuery.order('created_at', { ascending: true });
       const cashAcc = (accounts || []).find((a: any) => a.account_type === 'MOBILE_MONEY' || a.account_type === 'CASH') || (accounts || [])[0];
       if (cashAcc && settleAmt > 0) {
         await supabase.from('transactions').insert({
@@ -291,11 +280,11 @@ traderRoutes.post('/trader/config', async (c) => {
   const current = getTraderConfig(c);
 
   const updated: TraderConfig = {
-    daily_profit_target: parseFloat(String(body['daily_profit_target'] || '1000')) || current.daily_profit_target,
-    default_restock_kes: parseFloat(String(body['default_restock_kes'] || '3000')) || current.default_restock_kes,
-    stall_name: String(body['stall_name'] || current.stall_name).trim(),
-    market_location: String(body['market_location'] || current.market_location).trim(),
-    till_number: String(body['till_number'] || '').trim(),
+    daily_profit_target: parseSafeAmount(body['daily_profit_target'], { fallback: current.daily_profit_target }) || current.daily_profit_target,
+    default_restock_kes: parseSafeAmount(body['default_restock_kes'], { fallback: current.default_restock_kes }) || current.default_restock_kes,
+    stall_name: sanitizeText(body['stall_name'] || current.stall_name, 100) || current.stall_name,
+    market_location: sanitizeText(body['market_location'] || current.market_location, 100) || current.market_location,
+    till_number: sanitizeText(body['till_number'], 30),
   };
 
   saveTraderConfigCookie(c, updated);

@@ -1,16 +1,29 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import { setCookie } from 'hono/cookie';
 import { Database } from '../types/database';
+import { buildCookieOptions, getSigningSecret, verifySignedValue } from '../utils/security';
 
 export interface AppEnv {
   SUPABASE_URL?: string;
   SUPABASE_ANON_KEY?: string;
   SUPABASE_SERVICE_ROLE_KEY?: string;
+  SESSION_SECRET?: string;
+  APP_SECRET?: string;
   ENVIRONMENT?: string;
   PAYSTACK_PUBLIC_KEY?: string;
   PAYSTACK_SECRET_KEY?: string;
   PAYSTACK_PAYWALL_EMAIL?: string;
   PAYSTACK_SHIFT_FEE_KES?: string;
+}
+
+/**
+ * Enforces strict tenant/owner isolation on every Supabase/mock query.
+ * Authenticated users only see rows with user_id = userId; guests only see user_id IS NULL.
+ */
+export function scopeQueryByOwner<T = any>(query: T, userId: string | null): T {
+  const q: any = query;
+  if (!q) return query;
+  return userId ? q.eq('user_id', userId) : q.is('user_id', null);
 }
 
 // In-memory store for local testing when cloud Supabase credentials are not yet supplied
@@ -36,6 +49,10 @@ export const inMemoryStore: Record<string, any[]> = {
   ],
 };
 
+function matchesFilters(row: any, filters: Array<(r: any) => boolean>): boolean {
+  return filters.every((fn) => fn(row));
+}
+
 export function createMockClient() {
   return {
     __isMock: true,
@@ -43,103 +60,132 @@ export function createMockClient() {
       async signUp({ email, password, options }: any) {
         const normEmail = String(email || '').toLowerCase().trim();
         const existing = (inMemoryStore.users || []).find((u: any) => u.email.toLowerCase() === normEmail);
-        if (existing && existing.password && existing.password !== password) {
-          return { data: { user: null, session: null }, error: { message: 'Email already registered. Please log in.' } };
+        if (existing) {
+          return { data: { user: null, session: null }, error: { message: 'Unable to create account with this email.' } };
         }
-        const user = existing || {
-          id: `usr-${Date.now()}`,
+        const user = {
+          id: `usr-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
           email: normEmail,
           password,
           user_metadata: options?.data || { full_name: normEmail.split('@')[0] },
           created_at: new Date().toISOString(),
         };
-        user.password = password;
-        if (!existing) inMemoryStore.users.push(user);
-        const session = { access_token: `mock-token-${user.id}`, expires_in: 604800 };
+        inMemoryStore.users.push(user);
+        const session = { access_token: `mock-token-${user.id}`, expires_in: 3600 };
         return { data: { user, session }, error: null };
       },
       async signInWithPassword({ email, password }: any) {
         const normEmail = String(email || '').toLowerCase().trim();
         const user = (inMemoryStore.users || []).find((u: any) => u.email.toLowerCase() === normEmail);
-        if (!user) {
-          const newUser = {
-            id: `usr-${Date.now()}`,
-            email: normEmail,
-            password,
-            user_metadata: { full_name: normEmail.split('@')[0] },
-            created_at: new Date().toISOString(),
-          };
-          inMemoryStore.users.push(newUser);
-          const session = { access_token: `mock-token-${newUser.id}`, expires_in: 604800 };
-          return { data: { user: newUser, session }, error: null };
+        if (!user || !user.password || user.password !== password) {
+          return { data: { user: null, session: null }, error: { message: 'Invalid email or password.' } };
         }
-        if (user.password && user.password !== password) {
-          return { data: { user: null, session: null }, error: { message: 'Invalid login credentials. Incorrect password.' } };
-        }
-        if (!user.password) {
-          user.password = password; // bind initial password
-        }
-        const session = { access_token: `mock-token-${user.id}`, expires_in: 604800 };
+        const session = { access_token: `mock-token-${user.id}`, expires_in: 3600 };
         return { data: { user, session }, error: null };
       },
       async getUser(token: string) {
-        if (!token) return { data: { user: null }, error: { message: 'Invalid token' } };
-        const userId = token.replace(/^mock-token-/, '');
-        const user = (inMemoryStore.users || []).find((u: any) => u.id === userId || token.includes(u.id));
+        if (!token || !token.startsWith('mock-token-')) {
+          return { data: { user: null }, error: { message: 'Invalid token' } };
+        }
+        const userId = token.slice('mock-token-'.length);
+        const user = (inMemoryStore.users || []).find((u: any) => u.id === userId);
         if (user) {
           return { data: { user }, error: null };
         }
-        if (token.startsWith('mock-token-usr-')) {
-          const emailPart = userId.replace(/^usr-/, '');
-          return {
-            data: {
-              user: {
-                id: userId,
-                email: emailPart.includes('@') ? emailPart : `${emailPart}@finatrack.app`,
-                user_metadata: { full_name: emailPart.split('@')[0] },
-                created_at: new Date().toISOString(),
-              }
-            },
-            error: null,
-          };
-        }
         return { data: { user: null }, error: { message: 'User not found' } };
-      }
+      },
+      async signOut() {
+        return { error: null };
+      },
     },
     from(table: string) {
       if (!inMemoryStore[table]) inMemoryStore[table] = [];
-      let currentData = [...inMemoryStore[table]];
+      let mode: 'select' | 'update' | 'delete' = 'select';
+      let updateValues: any = null;
+      const filters: Array<(r: any) => boolean> = [];
+      let orderConfig: { col: string; ascending: boolean } | null = null;
+      let limitCount: number | null = null;
+      let wantSelectAfterMutate = false;
 
-      const builder: any = {
-        select(cols = '*') {
-          return builder;
-        },
-        order(col: string, { ascending = true } = {}) {
-          currentData.sort((a, b) => {
+      const executeSelect = () => {
+        let rows = inMemoryStore[table].filter((r) => matchesFilters(r, filters)).map((r) => ({ ...r }));
+        if (orderConfig) {
+          const { col, ascending } = orderConfig;
+          rows.sort((a, b) => {
             if (a[col] < b[col]) return ascending ? -1 : 1;
             if (a[col] > b[col]) return ascending ? 1 : -1;
             return 0;
           });
+        }
+        if (limitCount !== null) {
+          rows = rows.slice(0, limitCount);
+        }
+        return rows;
+      };
+
+      const executeMutation = () => {
+        if (mode === 'update') {
+          const updatedRows: any[] = [];
+          inMemoryStore[table] = inMemoryStore[table].map((r) => {
+            if (matchesFilters(r, filters)) {
+              const next = { ...r, ...updateValues };
+              updatedRows.push(next);
+              return next;
+            }
+            return r;
+          });
+          return { data: wantSelectAfterMutate ? updatedRows : null, error: null };
+        }
+        if (mode === 'delete') {
+          const deletedRows: any[] = [];
+          inMemoryStore[table] = inMemoryStore[table].filter((r) => {
+            if (matchesFilters(r, filters)) {
+              deletedRows.push(r);
+              return false;
+            }
+            return true;
+          });
+          return { data: wantSelectAfterMutate ? deletedRows : null, error: null };
+        }
+        return { data: executeSelect(), error: null };
+      };
+
+      const builder: any = {
+        select(_cols = '*') {
+          if (mode === 'update' || mode === 'delete') {
+            wantSelectAfterMutate = true;
+          }
+          return builder;
+        },
+        order(col: string, { ascending = true } = {}) {
+          orderConfig = { col, ascending };
           return builder;
         },
         limit(n: number) {
-          currentData = currentData.slice(0, n);
+          limitCount = n;
           return builder;
         },
         eq(col: string, val: any) {
-          currentData = currentData.filter((r) => r[col] === val);
+          filters.push((r) => r[col] === val);
           return builder;
         },
         neq(col: string, val: any) {
-          currentData = currentData.filter((r) => r[col] !== val);
+          filters.push((r) => r[col] !== val);
           return builder;
         },
         is(col: string, val: any) {
-          currentData = currentData.filter((r) => r[col] === val || (val === null && (r[col] === null || r[col] === undefined)));
+          filters.push((r) => r[col] === val || (val === null && (r[col] === null || r[col] === undefined)));
+          return builder;
+        },
+        in(col: string, vals: any[]) {
+          const set = new Set(vals || []);
+          filters.push((r) => set.has(r[col]));
           return builder;
         },
         async single() {
-          return { data: currentData[0] || null, error: null };
+          const res = executeMutation();
+          const list = Array.isArray(res.data) ? res.data : [];
+          return { data: list[0] || null, error: null };
         },
         insert(items: any) {
           const list = Array.isArray(items) ? items : [items];
@@ -150,10 +196,10 @@ export function createMockClient() {
           }));
           inMemoryStore[table].push(...created);
           return {
-            select(cols?: string) {
+            select(_cols?: string) {
               return {
                 single: async () => ({ data: created[0] || null, error: null }),
-                then: (resolve: any) => resolve({ data: Array.isArray(items) ? created : created[0], error: null })
+                then: (resolve: any) => resolve({ data: created, error: null })
               };
             },
             single: async () => ({ data: created[0] || null, error: null }),
@@ -161,55 +207,46 @@ export function createMockClient() {
           };
         },
         update(values: any) {
-          return {
-            eq: (col: string, val: any) => {
-              inMemoryStore[table] = inMemoryStore[table].map((r) => r[col] === val ? { ...r, ...values } : r);
-              return {
-                select: () => ({ single: async () => ({ data: values, error: null }) }),
-                then: (resolve: any) => resolve({ data: values, error: null })
-              };
-            },
-            neq: (col: string, val: any) => {
-              inMemoryStore[table] = inMemoryStore[table].map((r) => r[col] !== val ? { ...r, ...values } : r);
-              return {
-                select: () => ({ single: async () => ({ data: values, error: null }) }),
-                then: (resolve: any) => resolve({ data: values, error: null })
-              };
-            },
-            then: (resolve: any) => resolve({ data: null, error: null })
-          };
+          mode = 'update';
+          updateValues = values;
+          return builder;
         },
         delete() {
-          return {
-            eq: (col: string, val: any) => {
-              inMemoryStore[table] = inMemoryStore[table].filter((r) => r[col] !== val);
-              return {
-                then: (resolve: any) => resolve({ data: null, error: null })
-              };
-            },
-            neq: (col: string, val: any) => {
-              inMemoryStore[table] = inMemoryStore[table].filter((r) => r[col] === val);
-              return {
-                then: (resolve: any) => resolve({ data: null, error: null })
-              };
-            },
-            then: (resolve: any) => resolve({ data: null, error: null })
-          };
+          mode = 'delete';
+          return builder;
         },
         upsert(values: any) {
-          const item = {
-            id: values.id || `mock-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
-            ...values,
-          };
-          const idx = inMemoryStore[table].findIndex(r => r.category && r.category === values.category);
-          if (idx >= 0) inMemoryStore[table][idx] = { ...inMemoryStore[table][idx], ...item };
-          else inMemoryStore[table].push(item);
+          const list = Array.isArray(values) ? values : [values];
+          const upserted: any[] = [];
+          for (const val of list) {
+            const item = {
+              id: val.id || `mock-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+              ...val,
+            };
+            const idx = inMemoryStore[table].findIndex(
+              (r) =>
+                r.category &&
+                r.category === val.category &&
+                (r.user_id ?? null) === (val.user_id ?? null)
+            );
+            if (idx >= 0) {
+              inMemoryStore[table][idx] = { ...inMemoryStore[table][idx], ...item };
+              upserted.push(inMemoryStore[table][idx]);
+            } else {
+              inMemoryStore[table].push(item);
+              upserted.push(item);
+            }
+          }
           return {
-            then: (resolve: any) => resolve({ data: item, error: null })
+            then: (resolve: any) => resolve({ data: Array.isArray(values) ? upserted : upserted[0], error: null })
           };
         },
-        then(resolve: any) {
-          resolve({ data: currentData, error: null });
+        then(resolve: any, reject?: any) {
+          try {
+            resolve(executeMutation());
+          } catch (err) {
+            if (reject) reject(err);
+          }
         }
       };
 
@@ -275,17 +312,28 @@ export function getSupabaseClient(env?: AppEnv, authHeader?: string): SupabaseCl
 export async function getRequestContext(c: any) {
   const env = c.env || {};
   const cookieHeader = c.req.header('cookie') || '';
-  const cookies = Object.fromEntries(
-    cookieHeader.split(';').map((s: string) => {
-      const idx = s.indexOf('=');
-      return idx > -1 ? [s.slice(0, idx).trim(), s.slice(idx + 1).trim()] : [s.trim(), ''];
-    })
-  );
+  const cookies: Record<string, string> = {};
+  for (const part of cookieHeader.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx > -1) {
+      const k = part.slice(0, idx).trim();
+      const v = part.slice(idx + 1).trim();
+      if (k) cookies[k] = v;
+    }
+  }
 
-  const token = cookies['sb-access-token'] || c.req.header('authorization')?.replace(/^Bearer\s+/i, '') || '';
+  const rawToken = cookies['sb-access-token'] || c.req.header('authorization')?.replace(/^Bearer\s+/i, '') || '';
+  let token = rawToken;
+  try {
+    token = decodeURIComponent(rawToken);
+  } catch {
+    token = rawToken;
+  }
+
   const isMockToken = token.startsWith('mock-token-');
   const authHeader = token && !isMockToken ? `Bearer ${token}` : undefined;
   let supabase = getSupabaseClient(env, authHeader);
+  const isMockClient = Boolean((supabase as any)?.__isMock);
 
   let user: any = null;
   let username = '';
@@ -294,8 +342,9 @@ export async function getRequestContext(c: any) {
 
   if (token) {
     let verified = false;
-    // Attempt remote Supabase verification if not explicitly a mock token
-    if (!isMockToken) {
+
+    // 1. Remote Supabase JWT verification (only when not a mock token and not mock client)
+    if (!isMockToken && !isMockClient) {
       try {
         const { data: userData, error } = await supabase.auth.getUser(token);
         if (!error && userData?.user) {
@@ -305,102 +354,71 @@ export async function getRequestContext(c: any) {
           username = userData.user.user_metadata?.full_name || email.split('@')[0] || 'Member';
           verified = true;
         }
-      } catch (e) {
-        // Supabase network failure or offline in sandbox
-        supabase = getSupabaseClient(env, authHeader);
+      } catch {
+        // Handled below via refresh token if available
       }
     }
 
-    // Proactively refresh session if access token expired or verification failed
-    const refreshToken = cookies['sb-refresh-token'] || cookies['finatrack_pin_refresh_token'];
-    if (!verified && refreshToken) {
+    // 2. Proactively refresh expired real Supabase session via refresh token
+    let refreshToken = cookies['sb-refresh-token'] || cookies['finatrack_pin_refresh_token'] || '';
+    try {
+      if (refreshToken) refreshToken = decodeURIComponent(refreshToken);
+    } catch {}
+    if (!verified && refreshToken && !isMockClient) {
       try {
         const rawClient = getSupabaseClient(env);
-        const { data: refData, error: refError } = await rawClient.auth.refreshSession({ refresh_token: refreshToken });
-        if (!refError && refData?.session && refData?.user) {
-          user = refData.user;
+        if (!(rawClient as any).__isMock) {
+          const { data: refData, error: refError } = await rawClient.auth.refreshSession({ refresh_token: refreshToken });
+          if (!refError && refData?.session && refData?.user) {
+            user = refData.user;
+            isLoggedIn = true;
+            email = user.email || '';
+            username = user.user_metadata?.full_name || email.split('@')[0] || 'Member';
+            verified = true;
+            token = refData.session.access_token;
+            supabase = getSupabaseClient(env, `Bearer ${token}`);
+            try {
+              setCookie(c, 'sb-access-token', token, buildCookieOptions(c, { maxAge: refData.session.expires_in || 3600 }));
+              if (refData.session.refresh_token) {
+                setCookie(c, 'sb-refresh-token', refData.session.refresh_token, buildCookieOptions(c, { maxAge: 60 * 60 * 24 * 365 }));
+              }
+            } catch {}
+          }
+        }
+      } catch {}
+    }
+
+    // 3. Mock client verification: ONLY allowed when Supabase client is mock AND token has a valid HMAC signature
+    if (!verified && isMockClient && isMockToken) {
+      let sigCookie = cookies['finatrack_session_sig'] || '';
+      try {
+        if (sigCookie) sigCookie = decodeURIComponent(sigCookie);
+      } catch {}
+      const signedPayload = sigCookie ? await verifySignedValue(sigCookie, getSigningSecret(env)) : null;
+      if (signedPayload && signedPayload === token) {
+        const { data: mockData } = await supabase.auth.getUser(token);
+        if (mockData?.user) {
+          user = mockData.user;
           isLoggedIn = true;
           email = user.email || '';
           username = user.user_metadata?.full_name || email.split('@')[0] || 'Member';
           verified = true;
-          supabase = getSupabaseClient(env, `Bearer ${refData.session.access_token}`);
-          try {
-            setCookie(c, 'sb-access-token', refData.session.access_token, { path: '/', httpOnly: true, sameSite: 'Lax', maxAge: refData.session.expires_in || 3600 });
-            if (refData.session.refresh_token) {
-              setCookie(c, 'sb-refresh-token', refData.session.refresh_token, { path: '/', httpOnly: true, sameSite: 'Lax', maxAge: 60 * 60 * 24 * 365 });
-            }
-          } catch (_) {}
         }
-      } catch (_) {}
-    }
-
-    // Fallback to local / mock store if remote verification failed
-    if (!verified) {
-      const mock = createMockClient();
-      const { data: mockData } = await mock.auth.getUser(token);
-      if (mockData?.user) {
-        user = mockData.user;
-        isLoggedIn = true;
-        email = user.email || '';
-        username = user.user_metadata?.full_name || email.split('@')[0] || 'Member';
-        verified = true;
       }
     }
-
-    // Fallback if session cookies finatrack_user / finatrack_email are present
-    if (!verified && (cookies['finatrack_user'] || cookies['finatrack_email'])) {
-      const cookieEmail = cookies['finatrack_email'] ? decodeURIComponent(cookies['finatrack_email']) : '';
-      const cookieUser = cookies['finatrack_user'] ? decodeURIComponent(cookies['finatrack_user']) : (cookieEmail ? cookieEmail.split('@')[0] : 'Member');
-      user = {
-        id: cookieEmail ? `usr-${cookieEmail.replace(/[^a-zA-Z0-9]/g, '_')}` : 'usr-guest',
-        email: cookieEmail,
-        user_metadata: { full_name: cookieUser, name: cookieUser },
-      };
-      isLoggedIn = Boolean(cookieEmail);
-      email = cookieEmail;
-      username = cookieUser;
-    }
   }
 
-  // Restore authenticated session from cookies if user was signed in
-  if (!isLoggedIn && (cookies['finatrack_user'] || cookies['finatrack_email'])) {
-    const cookieEmail = cookies['finatrack_email'] ? decodeURIComponent(cookies['finatrack_email']) : '';
-    const cookieUser = cookies['finatrack_user'] ? decodeURIComponent(cookies['finatrack_user']) : (cookieEmail ? cookieEmail.split('@')[0] : 'Member');
-    user = {
-      id: cookieEmail ? `usr-${cookieEmail.replace(/[^a-zA-Z0-9]/g, '_')}` : 'usr-guest',
-      email: cookieEmail,
-      user_metadata: { full_name: cookieUser, name: cookieUser },
-    };
-    isLoggedIn = Boolean(cookieEmail);
-    email = cookieEmail;
-    username = cookieUser;
-  }
-
-  if (!username && cookies['finatrack_user']) {
-    try {
-      username = decodeURIComponent(cookies['finatrack_user']);
-    } catch (_) {}
-  }
-
-  if (!email && cookies['finatrack_email']) {
-    try {
-      email = decodeURIComponent(cookies['finatrack_email']);
-    } catch (_) {}
-  }
-
-  const rawId = user?.id ? String(user.id) : null;
+  const rawId = isLoggedIn && user?.id ? String(user.id) : null;
   const isValidUuid = rawId ? /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawId) : false;
-  const isMockClient = Boolean((supabase as any)?.__isMock);
-  const effectiveUserId = isValidUuid ? rawId : (isMockClient ? rawId : null);
+  const effectiveUserId = isLoggedIn ? (isValidUuid ? rawId : (isMockClient ? rawId : null)) : null;
 
   return {
     supabase,
     user,
     userId: effectiveUserId,
-    isLoggedIn,
-    username: username || 'Member',
-    email,
-    token,
+    isLoggedIn: Boolean(isLoggedIn && effectiveUserId),
+    username: isLoggedIn ? (username || 'Member') : 'Guest',
+    email: isLoggedIn ? email : '',
+    token: isLoggedIn ? token : '',
   };
 }
-

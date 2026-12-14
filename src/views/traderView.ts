@@ -1,4 +1,5 @@
 import { TraderCloseoutLog, TraderCustomerCredit, TraderConfig } from '../routes/trader';
+import { escapeHtml } from '../utils/security';
 
 export function renderTraderDashboard(data: {
   username?: string;
@@ -11,7 +12,7 @@ export function renderTraderDashboard(data: {
   today_shift_net?: number;
 }): string {
   const {
-    username = 'Dennis',
+    username = 'Member',
     is_logged_in = false,
     trader_config,
     trader_logs = [],
@@ -178,7 +179,7 @@ export function renderTraderDashboard(data: {
                 ${is_logged_in ? `
                 <div class="flex items-center space-x-1.5 bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800/80 px-2.5 py-1.5 rounded-xl shadow-xs">
                     <span class="text-xs">👤</span>
-                    <span class="text-xs font-bold text-emerald-800 dark:text-emerald-300 max-w-[90px] truncate hidden sm:inline">${username}</span>
+                    <span class="text-xs font-bold text-emerald-800 dark:text-emerald-300 max-w-[90px] truncate hidden sm:inline">${escapeHtml(username)}</span>
                     <form action="/auth/logout" method="POST" class="inline m-0 p-0">
                         <input type="hidden" name="redirect_to" value="/trader">
                         <button type="submit" title="Logout" class="text-[11px] text-rose-500 dark:text-rose-400 font-bold hover:underline ml-0.5">✕</button>
@@ -206,7 +207,7 @@ export function renderTraderDashboard(data: {
         <div class="p-3 bg-emerald-600 text-white rounded-xl font-bold text-xs shadow-lg flex items-center justify-between">
             <div class="flex items-center space-x-2">
                 <span>🔔</span>
-                <span>${decodeURIComponent(toast)}</span>
+                <span>${escapeHtml(toast)}</span>
             </div>
             <button onclick="document.getElementById('toast-bar').remove()" class="text-white hover:text-gray-200">✕</button>
         </div>
@@ -230,7 +231,7 @@ export function renderTraderDashboard(data: {
                 <div class="space-y-1">
                     <div class="flex items-center gap-2 flex-wrap">
                         <span class="px-2.5 py-0.5 bg-emerald-500 text-slate-950 font-black text-[10px] sm:text-[11px] rounded-full uppercase tracking-wider">🥬 Mama Mboga &amp; Soko OS</span>
-                        <span class="text-xs text-emerald-300 font-bold">${trader_config.stall_name} • ${trader_config.market_location}</span>
+                        <span class="text-xs text-emerald-300 font-bold">${escapeHtml(trader_config.stall_name)} • ${escapeHtml(trader_config.market_location)}</span>
                     </div>
                     <h1 class="text-xl sm:text-3xl font-black text-white leading-tight">Daily Stall &amp; Marikiti Soko Command</h1>
                     <p class="text-xs text-emerald-200/80">Capital is Holy: Keep Tomorrow's Soko Restock Fund separate from today's dinner and living expenses.</p>
@@ -505,8 +506,8 @@ export function renderTraderDashboard(data: {
                             <div class="p-3.5 rounded-2xl border ${isPaid ? 'bg-gray-50/60 dark:bg-gray-900/40 border-gray-200 dark:border-gray-800 opacity-60' : 'bg-white dark:bg-gray-950 border-rose-200 dark:border-rose-900/60 shadow-2xs'} space-y-2">
                                 <div class="flex justify-between items-start">
                                     <div>
-                                        <h4 class="font-extrabold text-sm text-gray-900 dark:text-white">${cr.customer_name}</h4>
-                                        <p class="text-[11px] text-gray-500 dark:text-gray-400">${cr.items}</p>
+                                        <h4 class="font-extrabold text-sm text-gray-900 dark:text-white">${escapeHtml(cr.customer_name)}</h4>
+                                        <p class="text-[11px] text-gray-500 dark:text-gray-400">${escapeHtml(cr.items)}</p>
                                     </div>
                                     <div class="text-right">
                                         <span class="text-sm font-black ${isPaid ? 'text-gray-400 line-through' : 'text-rose-600 dark:text-rose-400'}">${formatKes(remaining)}</span>
@@ -515,20 +516,20 @@ export function renderTraderDashboard(data: {
                                 </div>
 
                                 <div class="flex items-center justify-between text-[10px] text-gray-400 border-t border-gray-100 dark:border-gray-800/80 pt-2">
-                                    <span>Due: <strong class="text-gray-700 dark:text-gray-300">${cr.due_date || 'No date'}</strong></span>
+                                    <span>Due: <strong class="text-gray-700 dark:text-gray-300">${escapeHtml(cr.due_date || 'No date')}</strong></span>
                                     <div class="flex items-center gap-1.5">
                                         ${!isPaid ? `
-                                        <a href="${whatsappUrl}" target="_blank" rel="noopener noreferrer" class="px-2.5 py-1 bg-emerald-50 dark:bg-emerald-950/90 text-emerald-700 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800 font-extrabold rounded-lg hover:bg-emerald-100 transition flex items-center gap-1 active:scale-95" title="Send polite WhatsApp debt reminder">
+                                        <a href="${escapeHtml(whatsappUrl)}" target="_blank" rel="noopener noreferrer" class="px-2.5 py-1 bg-emerald-50 dark:bg-emerald-950/90 text-emerald-700 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800 font-extrabold rounded-lg hover:bg-emerald-100 transition flex items-center gap-1 active:scale-95" title="Send polite WhatsApp debt reminder">
                                             <span>💬 WhatsApp</span>
                                         </a>
-                                        <form action="/trader/credit/settle/${cr.id}" method="POST" class="inline">
+                                        <form action="/trader/credit/settle/${encodeURIComponent(String(cr.id))}" method="POST" class="inline">
                                             <input type="hidden" name="amount" value="${remaining}">
                                             <button type="submit" class="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold rounded-lg transition active:scale-95" title="Mark as settled &amp; add to Till">
                                                 ✓ Lipa
                                             </button>
                                         </form>` : ''}
 
-                                        <form action="/trader/credit/delete/${cr.id}" method="POST" class="inline" onsubmit="return confirm('Remove this customer record?')">
+                                        <form action="/trader/credit/delete/${encodeURIComponent(String(cr.id))}" method="POST" class="inline" onsubmit="return confirm('Remove this customer record?')">
                                             <button type="submit" class="text-gray-400 hover:text-rose-500 text-xs px-1" title="Delete record">
                                                 ✕
                                             </button>
@@ -553,7 +554,7 @@ export function renderTraderDashboard(data: {
                         ${trader_logs.length > 0 ? trader_logs.slice(0, 5).map(l => `
                         <div class="p-2.5 bg-gray-50 dark:bg-gray-800/60 rounded-xl border border-gray-100 dark:border-gray-800 flex justify-between items-center">
                             <div>
-                                <span class="font-bold text-gray-900 dark:text-white">${l.date}</span>
+                                <span class="font-bold text-gray-900 dark:text-white">${escapeHtml(l.date)}</span>
                                 <span class="text-[10px] text-gray-400 block">Gross: ${formatKes(l.gross_sales)} • Restock: ${formatKes(l.restock_fund)}${Number(l.spoilage_kes) > 0 ? ` • <strong class="text-rose-500">🍅 Spoilage: ${formatKes(l.spoilage_kes || 0)}</strong>` : ''}</span>
                             </div>
                             <div class="text-right">
@@ -581,11 +582,11 @@ export function renderTraderDashboard(data: {
             <form action="/trader/config" method="POST" class="space-y-3 text-xs">
                 <div>
                     <label class="block text-gray-600 dark:text-gray-400 mb-1 font-bold">Stall / Business Name</label>
-                    <input type="text" name="stall_name" value="${trader_config.stall_name}" class="w-full p-2 bg-gray-50 dark:bg-gray-800 border border-gray-300 dark:border-gray-700 rounded-xl font-bold text-gray-900 dark:text-white" required>
+                    <input type="text" name="stall_name" value="${escapeHtml(trader_config.stall_name)}" class="w-full p-2 bg-gray-50 dark:bg-gray-800 border border-gray-300 dark:border-gray-700 rounded-xl font-bold text-gray-900 dark:text-white" required>
                 </div>
                 <div>
                     <label class="block text-gray-600 dark:text-gray-400 mb-1 font-bold">Market Location (e.g. Marikiti, Muthurwa, Kawangware)</label>
-                    <input type="text" name="market_location" value="${trader_config.market_location}" class="w-full p-2 bg-gray-50 dark:bg-gray-800 border border-gray-300 dark:border-gray-700 rounded-xl font-bold text-gray-900 dark:text-white" required>
+                    <input type="text" name="market_location" value="${escapeHtml(trader_config.market_location)}" class="w-full p-2 bg-gray-50 dark:bg-gray-800 border border-gray-300 dark:border-gray-700 rounded-xl font-bold text-gray-900 dark:text-white" required>
                 </div>
                 <div>
                     <label class="block text-gray-600 dark:text-gray-400 mb-1 font-bold">🎯 Daily Net Profit Floor Target (<span class="curr-symbol-label">Ksh</span>)</label>

@@ -3,15 +3,29 @@ import { parseMultipleBankMessages } from './bankSms';
 import { allocateWaterfallSplit, calculateBankMmfYieldBreakdown, inferKenyanInstitutionRate, isTransferTransaction } from './math';
 
 export interface ParsedSmartEntry {
-  transaction_type: 'INCOME' | 'EXPENSE';
+  transaction_type: 'INCOME' | 'EXPENSE' | 'TRANSFER';
   amount: number;
   category: string;
   description: string;
   date: string;
   account_id: string | null;
   account_name: string | null;
+  to_account_id?: string | null;
+  to_account_name?: string | null;
+  ref_code?: string | null;
+  reported_balance?: number | null;
   source: 'SHORTHAND' | 'MPESA_SMS' | 'BANK_SMS';
   confidence: 'HIGH' | 'MEDIUM';
+}
+
+export interface DiscoveredRecurringBill {
+  name: string;
+  category: string;
+  icon: string;
+  avgAmount: number;
+  dueDay: number;
+  occurrences: number;
+  monthsCount: number;
 }
 
 export interface SmartShiftDefaults {
@@ -46,6 +60,7 @@ export interface SystemIntelligenceReport {
   missedMonthlyInterestKes: number;
   upcoming7DayObligationsKes: number;
   insights: SmartInsight[];
+  discoveredRecurringBills: DiscoveredRecurringBill[];
 }
 
 const INCOME_KEYWORDS = [
@@ -70,19 +85,25 @@ const EXPENSE_KEYWORDS = [
 /**
  * Matches a hint word in user input against the user's real accounts.
  */
-function matchAccountFromText(text: string, accounts: any[]): { id: string | null; name: string | null } {
-  const list = Array.isArray(accounts) ? accounts : [];
+function matchAccountFromText(
+  text: string,
+  accounts: any[],
+  opts?: { excludeId?: string | null; preferType?: 'LIQUID' | 'SAVINGS_MMF' }
+): { id: string | null; name: string | null } {
+  const rawList = Array.isArray(accounts) ? accounts : [];
+  const list = opts?.excludeId
+    ? rawList.filter(a => String(a.id) !== String(opts.excludeId))
+    : rawList;
   if (list.length === 0) return { id: null, name: null };
 
   const lower = text.toLowerCase();
-  // 1. Direct account name match
+  // 1. Direct account name match or token match
   for (const acc of list) {
     const accName = String(acc.name || '').toLowerCase();
     if (!accName) continue;
     if (lower.includes(accName)) {
       return { id: String(acc.id), name: String(acc.name) };
     }
-    // Check significant tokens of account name (e.g. "mpesa", "kcb", "equity", "ziidi", "cash")
     const tokens = accName.split(/[\s\-_/]+/).filter(t => t.length >= 3);
     for (const tok of tokens) {
       const re = new RegExp(`\\b${tok.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i');
@@ -92,24 +113,102 @@ function matchAccountFromText(text: string, accounts: any[]): { id: string | nul
     }
   }
 
-  // 2. Common Kenyan wallet aliases
+  // 2. Common Kenyan wallet & savings/MMF aliases
   if (/\bm-?pesa\b/i.test(lower)) {
-    const mpesa = list.find(a => /m-?pesa/i.test(String(a.name || '')) || String(a.account_type || '').toUpperCase() === 'MOBILE_MONEY');
+    const mpesa = list.find(a =>
+      (/m-?pesa/i.test(String(a.name || '')) && !/lock|save|mmf/i.test(String(a.name || ''))) ||
+      ['MOBILE', 'MOBILE_MONEY'].includes(String(a.account_type || '').toUpperCase())
+    );
     if (mpesa) return { id: String(mpesa.id), name: String(mpesa.name) };
   }
   if (/\bcash\b/i.test(lower)) {
     const cash = list.find(a => /cash|wallet|pocket/i.test(String(a.name || '')) || String(a.account_type || '').toUpperCase() === 'CASH');
     if (cash) return { id: String(cash.id), name: String(cash.name) };
   }
+  if (/\b(ziidi|britam|mmf|sanlam|cic|etica|cytonn)\b/i.test(lower)) {
+    const mmf = list.find(a => /ziidi|britam|mmf|sanlam|cic|etica|cytonn/i.test(String(a.name || '')) || String(a.account_type || '').toUpperCase() === 'MMF');
+    if (mmf) return { id: String(mmf.id), name: String(mmf.name) };
+  }
+  if (/\b(lock|save|saving|savings|sacco|m-?shwari)\b/i.test(lower)) {
+    const sav = list.find(a =>
+      /lock|save|sacco|m-?shwari/i.test(String(a.name || '')) ||
+      ['SAVINGS', 'MMF', 'INVESTMENT'].includes(String(a.account_type || '').toUpperCase())
+    );
+    if (sav) return { id: String(sav.id), name: String(sav.name) };
+  }
+
+  if (opts?.preferType === 'SAVINGS_MMF') {
+    const savPref =
+      list.find(a => ['MMF', 'SAVINGS', 'INVESTMENT'].includes(String(a.account_type || '').toUpperCase())) ||
+      list.find(a => /ziidi|britam|mmf|lock|sacco|save/i.test(String(a.name || ''))) ||
+      list[0];
+    return savPref ? { id: String(savPref.id), name: String(savPref.name) } : { id: null, name: null };
+  }
 
   // 3. Default to primary liquid account (M-Pesa -> Cash -> Bank -> first account)
   const preferred =
     list.find(a => /m-?pesa/i.test(String(a.name || '')) && !/lock|save|mmf/i.test(String(a.name || ''))) ||
-    list.find(a => ['MOBILE_MONEY', 'CASH'].includes(String(a.account_type || '').toUpperCase())) ||
+    list.find(a => ['MOBILE', 'MOBILE_MONEY', 'CASH'].includes(String(a.account_type || '').toUpperCase())) ||
     list.find(a => String(a.account_type || '').toUpperCase() === 'BANK') ||
     list[0];
 
   return preferred ? { id: String(preferred.id), name: String(preferred.name) } : { id: null, name: null };
+}
+
+/**
+ * Extracts an M-Pesa / Kenyan Bank alphanumeric transaction reference code (e.g. QA12345678).
+ */
+export function extractRefCodeFromText(text?: string | null): string | null {
+  const s = String(text || '').trim();
+  if (!s) return null;
+  // Matches "(QA12345678)", "#QA12345678", or leading/standalone 8-12 char ref codes containing letters+digits
+  const parenOrHash = s.match(/(?:\(|#)([A-Z0-9]{7,14})(?:\)|\b)/i);
+  if (parenOrHash && /\d/.test(parenOrHash[1]) && /[A-Z]/i.test(parenOrHash[1])) {
+    return parenOrHash[1].toUpperCase();
+  }
+  const standalone = s.match(/\b([A-Z]{2,4}[A-Z0-9]{5,10})\b/);
+  if (standalone && /\d/.test(standalone[1])) {
+    return standalone[1].toUpperCase();
+  }
+  return null;
+}
+
+/**
+ * Filters out SMS transactions whose reference code already exists in the user's ledger
+ * or appears twice in the same pasted batch.
+ */
+export function filterDuplicateSmsEntries<T extends { ref_code?: string | null; code?: string | null }>(
+  entries: T[],
+  existingTransactions: Array<{ description?: string | null }> = []
+): { unique: T[]; skippedCount: number; skippedCodes: string[] } {
+  const existingCodes = new Set<string>();
+  for (const t of existingTransactions) {
+    const code = extractRefCodeFromText(t?.description);
+    if (code) existingCodes.add(code);
+  }
+
+  const seenInBatch = new Set<string>();
+  const unique: T[] = [];
+  const skippedCodes: string[] = [];
+
+  for (const entry of entries) {
+    const rawCode = entry?.ref_code || entry?.code || '';
+    const normCode = rawCode ? String(rawCode).trim().toUpperCase() : '';
+    if (normCode) {
+      if (existingCodes.has(normCode) || seenInBatch.has(normCode)) {
+        skippedCodes.push(normCode);
+        continue;
+      }
+      seenInBatch.add(normCode);
+    }
+    unique.push(entry);
+  }
+
+  return {
+    unique,
+    skippedCount: skippedCodes.length,
+    skippedCodes,
+  };
 }
 
 /**
@@ -143,6 +242,8 @@ export function parseSmartCommand(
         date: m.date || todayIso,
         account_id: mpesaAcc.id,
         account_name: mpesaAcc.name,
+        ref_code: m.code || null,
+        reported_balance: typeof m.balance_kes === 'number' ? m.balance_kes : null,
         source: 'MPESA_SMS',
         confidence: 'HIGH',
       }));
@@ -163,6 +264,8 @@ export function parseSmartCommand(
           date: b.date || todayIso,
           account_id: bankAcc.id,
           account_name: bankAcc.name,
+          ref_code: b.code || null,
+          reported_balance: typeof b.balance_kes === 'number' ? b.balance_kes : null,
           source: 'BANK_SMS',
           confidence: 'HIGH',
         };
@@ -199,7 +302,52 @@ export function parseSmartCommand(
     const amount = Math.round(rawNum * multiplier * 100) / 100;
     if (!isFinite(amount) || amount <= 0) continue;
 
-    // Determine transaction_type & category
+    // 3a. Smart 1-Line Transfers & Savings Commands
+    const isExplicitTransfer = /\b(transfer|move|send)\b.*\bto\b/i.test(working);
+    const isWithdrawSavings = /\b(withdraw|pull)\b/i.test(working) && (/\bfrom\b/i.test(working) || /\b(ziidi|britam|mmf|lock|sacco|saving|savings|m-?shwari)\b/i.test(working));
+    const isSavePark = !isExplicitTransfer && !isWithdrawSavings && /\b(save|park|deposit|top\s*up)\b/i.test(working) && (/\bto\b/i.test(working) || /\b(ziidi|britam|mmf|lock|sacco|saving|savings|m-?shwari)\b/i.test(working));
+
+    if (isExplicitTransfer || isSavePark || isWithdrawSavings) {
+      let srcAcc = { id: null as string | null, name: null as string | null };
+      let dstAcc = { id: null as string | null, name: null as string | null };
+
+      if (isWithdrawSavings) {
+        const fromToParts = working.split(/\bto\b/i);
+        srcAcc = matchAccountFromText(fromToParts[0] || working, accounts, { preferType: 'SAVINGS_MMF' });
+        dstAcc = matchAccountFromText(fromToParts[1] || 'mpesa', accounts, { excludeId: srcAcc.id, preferType: 'LIQUID' });
+      } else if (/\bto\b/i.test(working)) {
+        const toParts = working.split(/\bto\b/i);
+        const leftText = (toParts[0] || '').replace(amtMatch[0], ' ');
+        const rightText = toParts.slice(1).join(' ');
+        const fromMatch = leftText.match(/\bfrom\b\s+(.+)$/i);
+        const rawSrcHint = fromMatch ? fromMatch[1] : leftText;
+        const srcHint = rawSrcHint.replace(/\b(transfer|move|send|save|park|deposit|top\s*up|from|ksh|kes)\b/gi, ' ').trim();
+        dstAcc = matchAccountFromText(rightText, accounts, { preferType: isSavePark ? 'SAVINGS_MMF' : undefined });
+        srcAcc = matchAccountFromText(srcHint || 'mpesa', accounts, { excludeId: dstAcc.id, preferType: 'LIQUID' });
+      } else {
+        dstAcc = matchAccountFromText(working, accounts, { preferType: 'SAVINGS_MMF' });
+        srcAcc = matchAccountFromText('mpesa', accounts, { excludeId: dstAcc.id, preferType: 'LIQUID' });
+      }
+
+      const destLabel = dstAcc.name || 'Savings';
+      const srcLabel = srcAcc.name || 'Wallet';
+      results.push({
+        transaction_type: 'TRANSFER',
+        amount,
+        category: 'Internal Transfer',
+        description: `Transfer to ${destLabel} (from ${srcLabel})`,
+        date: entryDate,
+        account_id: srcAcc.id,
+        account_name: srcAcc.name,
+        to_account_id: dstAcc.id,
+        to_account_name: dstAcc.name,
+        source: 'SHORTHAND',
+        confidence: 'HIGH',
+      });
+      continue;
+    }
+
+    // 3b. Regular Income / Expense classification
     let txType: 'INCOME' | 'EXPENSE' = 'EXPENSE';
     let category = 'Living Expenses';
     let confidence: 'HIGH' | 'MEDIUM' = 'MEDIUM';
@@ -559,6 +707,8 @@ export function computeSystemIntelligence(params: {
     });
   }
 
+  const discoveredRecurringBills = discoverUnlistedRecurringBills(transactions, recurringBills);
+
   const headline =
     insights.length > 0
       ? insights[0].title
@@ -573,7 +723,119 @@ export function computeSystemIntelligence(params: {
     missedMonthlyInterestKes,
     upcoming7DayObligationsKes,
     insights: insights.slice(0, 4),
+    discoveredRecurringBills,
   };
+}
+
+const GENERIC_EXPENSE_KEYS = new Set([
+  'living expenses',
+  'food & groceries',
+  'fuel & petrol',
+  'utilities & bills',
+  'expense',
+  'expenses',
+  'transfer',
+  'general',
+  'other',
+  'daily upkeep',
+  'daily upkeep & misc',
+  'rider shift',
+]);
+
+/**
+ * Scans transaction history for expense merchants/labels that repeat across 2+ calendar months
+ * with consistent amounts and are not yet tracked in Monthly Recurring Bills.
+ */
+export function discoverUnlistedRecurringBills(
+  transactions: any[],
+  existingRecurringBills: Array<{ name?: string; id?: string }> = []
+): DiscoveredRecurringBill[] {
+  if (!Array.isArray(transactions) || transactions.length === 0) return [];
+
+  const existingNames = existingRecurringBills
+    .map(b => String(b.name || '').toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim())
+    .filter(n => n.length >= 3);
+
+  const groups = new Map<string, {
+    displayName: string;
+    months: Set<string>;
+    amounts: number[];
+    days: number[];
+  }>();
+
+  for (const t of transactions) {
+    if (!t || isTransferTransaction(t) || t.transaction_type !== 'EXPENSE') continue;
+    const amt = Number(t.amount || 0);
+    const dStr = String(t.date || '').slice(0, 10);
+    if (amt < 200 || !/^\d{4}-\d{2}-\d{2}$/.test(dStr)) continue;
+
+    let rawDesc = String(t.description || '').trim();
+    if (!rawDesc) continue;
+    // Strip bill tags, ref codes like (QA12345678), Bank prefixes, leading emojis/symbols
+    rawDesc = rawDesc
+      .replace(/\(Monthly Bill[^)]*\)/gi, '')
+      .replace(/\([A-Z0-9]{6,14}\)/gi, '')
+      .replace(/^[\u{1F300}-\u{1FAFF}\u2600-\u27BF\s•\-:]+/gu, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    const normKey = rawDesc.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+    if (!normKey || normKey.length < 3 || GENERIC_EXPENSE_KEYS.has(normKey)) continue;
+    // Skip rider shift auto-entries
+    if (normKey.startsWith('rider shift') || normKey.startsWith('m-pesa / bank transaction fees')) continue;
+
+    // Exclude already-tracked recurring bills
+    const alreadyTracked = existingNames.some(ex =>
+      ex === normKey || ex.includes(normKey) || normKey.includes(ex)
+    );
+    if (alreadyTracked) continue;
+
+    const month = dStr.slice(0, 7);
+    const day = Math.min(31, Math.max(1, parseInt(dStr.slice(8, 10), 10) || 1));
+
+    const prev = groups.get(normKey);
+    if (prev) {
+      prev.months.add(month);
+      prev.amounts.push(amt);
+      prev.days.push(day);
+    } else {
+      groups.set(normKey, {
+        displayName: rawDesc.slice(0, 45),
+        months: new Set([month]),
+        amounts: [amt],
+        days: [day],
+      });
+    }
+  }
+
+  const candidates: DiscoveredRecurringBill[] = [];
+  for (const g of groups.values()) {
+    if (g.months.size < 2) continue;
+    const minAmt = Math.min(...g.amounts);
+    const maxAmt = Math.max(...g.amounts);
+    if (minAmt <= 0) continue;
+    // Consistent recurring cadence (<= 1.5x variance or 3+ months)
+    if (maxAmt > minAmt * 1.5 && g.months.size < 3) continue;
+
+    const avgAmount = Math.round(g.amounts.reduce((s, v) => s + v, 0) / g.amounts.length);
+    const sortedDays = [...g.days].sort((a, b) => a - b);
+    const dueDay = sortedDays[Math.floor(sortedDays.length / 2)] || 5;
+    const resolved = inferSmartBillCategory(g.displayName, 'AUTO');
+
+    candidates.push({
+      name: g.displayName,
+      category: resolved.category,
+      icon: resolved.icon,
+      avgAmount,
+      dueDay,
+      occurrences: g.amounts.length,
+      monthsCount: g.months.size,
+    });
+  }
+
+  return candidates
+    .sort((a, b) => (b.monthsCount - a.monthsCount) || (b.avgAmount - a.avgAmount))
+    .slice(0, 3);
 }
 
 // ------------------------------------------------------------------------------

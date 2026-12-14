@@ -109,7 +109,7 @@ export function parseSingleMpesaMessage(sms: string): ParsedMpesaTx | null {
 
   // Regex Patterns for M-Pesa SMS variants with flexible lookahead boundaries:
   // 1. RECEIVED
-  const receivedRegex = /([A-Z0-9]{8,12})\s+(?:Confirmed\.?\s+)?(?:You have received\s+)?(?:Ksh|KES)\.?\s*([0-9,]+(?:\.[0-9]{2})?)\s+received from\s+([\s\S]+?)(?=(?:\s+on\s+\d|\s+at\s+\d|\.?\s*New M-PESA|\.$|$))/i;
+  const receivedRegex = /\b((?=[A-Z0-9]*\d)[A-Z0-9]{8,12})\s+(?:Confirmed\.?\s+)?(?:You have received\s+)?(?:Ksh|KES)\.?\s*([0-9,]+(?:\.[0-9]{2})?)\s+(?:received\s+)?from\s+([\s\S]+?)(?=(?:\s+on\s+\d|\s+at\s+\d|\.?\s*New M-PESA|\.$|$))/i;
   
   // 2. SENT
   const sentRegex = /([A-Z0-9]{8,12})\s+(?:Confirmed\.?\s+)?(?:Ksh|KES)\.?\s*([0-9,]+(?:\.[0-9]{2})?)\s+sent to\s+([\s\S]+?)(?=(?:\s+on\s+\d|\s+at\s+\d|\.?\s*New M-PESA|\.$|$))/i;
@@ -154,7 +154,7 @@ export function parseSingleMpesaMessage(sms: string): ParsedMpesaTx | null {
     type = 'EXPENSE';
   } else {
     // Fallback heuristic: match any SMS with Receipt code and Ksh amount
-    const genericMatch = text.match(/([A-Z0-9]{8,12})\s+.*?(?:Ksh|KES)\.?\s*([0-9,]+(?:\.[0-9]{2})?)/i);
+    const genericMatch = text.match(/\b((?=[A-Z0-9]*\d)[A-Z0-9]{8,12})\s+.*?(?:Ksh|KES)\.?\s*([0-9,]+(?:\.[0-9]{2})?)/i);
     if (genericMatch) {
       code = genericMatch[1].toUpperCase();
       amount = parseMpesaAmount(genericMatch[2]);
@@ -205,7 +205,7 @@ export function parseMultipleMpesaMessages(rawBatchText: string): ParsedMpesaTx[
   const results: ParsedMpesaTx[] = [];
 
   // Match messages starting with alphanumeric receipt code
-  const splitRegex = /(?:^|\n|\b)([A-Z0-9]{8,12})\s+(?:Confirmed|Ksh|KES|You have received|You have|paid to|sent to|withdrawn)[\s\S]*?(?=(?:(?:\n|\b)[A-Z0-9]{8,12}\s+(?:Confirmed|Ksh|KES|You have received|You have|paid to|sent to|withdrawn))|$)/gi;
+  const splitRegex = /(?:^|\n|\b)((?=[A-Z0-9]*\d)[A-Z0-9]{8,12})\s+(?:Confirmed|Ksh|KES|You have received|You have|paid to|sent to|withdrawn)[\s\S]*?(?=(?:(?:\n|\b)(?=[A-Z0-9]*\d)[A-Z0-9]{8,12}\s+(?:Confirmed|Ksh|KES|You have received|You have|paid to|sent to|withdrawn))|$)/gi;
 
   let chunks: string[] = [];
   let rMatch;

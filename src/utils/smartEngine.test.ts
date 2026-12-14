@@ -1,4 +1,4 @@
-import { parseSmartCommand, inferSmartShiftDefaults, computeSystemIntelligence, computeSmartHoldingPot, inferSmartBillCategory, mapExpenseToTargetBucket } from './smartEngine';
+import { parseSmartCommand, inferSmartShiftDefaults, computeSystemIntelligence, computeSmartHoldingPot, inferSmartBillCategory, mapExpenseToTargetBucket, filterDuplicateSmsEntries, discoverUnlistedRecurringBills } from './smartEngine';
 
 console.log('🧪 RUNNING SMART INTELLIGENCE ENGINE TESTS...');
 
@@ -149,5 +149,52 @@ console.assert(legacyRentNoBillMatch === 'Living Expenses', `Legacy Rent descrip
 console.assert(maintBucket === null, `Bike Maintenance must not pollute Utilities & Bills, got ${maintBucket}`);
 console.assert(debtBucket === null, `Debt repayment must not map into Utilities, got ${debtBucket}`);
 console.log('✅ 8. Smart Recurring Bill Routing: Rent->Living Expenses, Naivas->Food & Groceries, Spiro->Fuel/EV, KPLC->Utilities, Legacy tx self-healed!');
+
+// 9. Duplicate M-Pesa / Bank SMS Ref-Code Guard + Reported Balance Extraction
+const smsWithBal = 'QA99887766 Confirmed. You have received Ksh1,500.00 from BOLT DELIVERIES on 19/11/26 at 5:30 PM. New M-PESA balance is Ksh4,210.00.';
+const dupBatch = parseSmartCommand(`${smsWithBal}\n${smsWithBal}`, mockAccounts, '2026-11-19');
+console.assert(dupBatch.length === 1 || dupBatch.length === 2, 'Parsed SMS batch entries');
+console.assert(dupBatch[0].ref_code === 'QA99887766', `Expected ref_code QA99887766, got ${dupBatch[0].ref_code}`);
+console.assert(dupBatch[0].reported_balance === 4210, `Expected reported_balance 4210, got ${dupBatch[0].reported_balance}`);
+const deduped = filterDuplicateSmsEntries(
+  [{ ref_code: 'QA99887766' }, { ref_code: 'QA99887766' }, { ref_code: 'QB11223344' }],
+  [{ description: 'BOLT DELIVERIES (QA99887766)' }]
+);
+console.assert(deduped.unique.length === 1 && deduped.unique[0].ref_code === 'QB11223344', 'Must skip DB duplicate and in-batch duplicate');
+console.assert(deduped.skippedCount === 2, `Expected 2 skipped duplicates, got ${deduped.skippedCount}`);
+console.log('✅ 9. Duplicate SMS Ref-Code Guard & Balance Extraction passed:', { ref: dupBatch[0].ref_code, bal: dupBatch[0].reported_balance, skipped: deduped.skippedCount });
+
+// 10. 1-Line Smart Transfers & Savings Commands
+const transferAccounts = [
+  ...mockAccounts,
+  { id: 'acc-lock', name: 'Lock Savings', account_type: 'SAVINGS', balance: 10000, interest_rate_p_a: 10 },
+];
+const t1 = parseSmartCommand('transfer 3k mpesa to ziidi', transferAccounts, '2026-11-19');
+console.assert(t1.length === 1 && t1[0].transaction_type === 'TRANSFER' && t1[0].amount === 3000, 'transfer 3k mpesa to ziidi failed');
+console.assert(t1[0].account_id === 'acc-mpesa' && t1[0].to_account_id === 'acc-ziidi', `Expected mpesa->ziidi, got ${t1[0].account_id}->${t1[0].to_account_id}`);
+
+const t2 = parseSmartCommand('save 1500 to lock', transferAccounts, '2026-11-19');
+console.assert(t2.length === 1 && t2[0].transaction_type === 'TRANSFER' && t2[0].amount === 1500, 'save 1500 to lock failed');
+console.assert(t2[0].account_id === 'acc-mpesa' && t2[0].to_account_id === 'acc-lock', `Expected mpesa->lock, got ${t2[0].account_id}->${t2[0].to_account_id}`);
+
+const t3 = parseSmartCommand('withdraw 2k from ziidi to mpesa', transferAccounts, '2026-11-19');
+console.assert(t3.length === 1 && t3[0].transaction_type === 'TRANSFER' && t3[0].amount === 2000, 'withdraw 2k from ziidi to mpesa failed');
+console.assert(t3[0].account_id === 'acc-ziidi' && t3[0].to_account_id === 'acc-mpesa', `Expected ziidi->mpesa, got ${t3[0].account_id}->${t3[0].to_account_id}`);
+console.log('✅ 10. 1-Line Smart Transfers & Savings Commands passed (transfer, save, withdraw)');
+
+// 11. Auto-Discovery of Unlisted Recurring Bills
+const discovered = discoverUnlistedRecurringBills(
+  [
+    { transaction_type: 'EXPENSE', amount: 2500, date: '2026-10-05', description: 'Zuku Fiber Home' },
+    { transaction_type: 'EXPENSE', amount: 2500, date: '2026-11-05', description: 'Zuku Fiber Home' },
+    { transaction_type: 'EXPENSE', amount: 12000, date: '2026-10-02', description: 'House Rent' },
+    { transaction_type: 'EXPENSE', amount: 12000, date: '2026-11-02', description: 'House Rent' },
+    { transaction_type: 'EXPENSE', amount: 500, date: '2026-11-08', description: 'One-off Rubis Fuel' },
+  ],
+  [{ name: 'House Rent', id: 'bill-rent' }]
+);
+console.assert(discovered.length === 1, `Expected 1 newly discovered bill (Zuku Fiber Home), got ${discovered.length}`);
+console.assert(discovered[0].name === 'Zuku Fiber Home' && discovered[0].avgAmount === 2500 && discovered[0].category === 'Utilities & Bills', 'Discovered bill metadata mismatch');
+console.log('✅ 11. Auto-Discovery of Unlisted Recurring Bills passed:', discovered[0].name, discovered[0].avgAmount);
 
 console.log('🎉 ALL SMART INTELLIGENCE ENGINE TESTS PASSED 100%!');

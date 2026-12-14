@@ -10,7 +10,7 @@ import {
   isSecureRequest,
   timingSafeEqual,
 } from './utils/security';
-import { financeRoutes, resolveEffectiveAllocationRules, getSavedAllocationRules, getRecurringBills, reconcileRecurringBillsAndTransactions, doesTransactionMatchRecurringBill, getSavedGoalHorizons, resolveGoalHorizon, getSavedMmfSettings, saveMmfSettingsCookie, ALL_USER_DATA_COOKIES, clearAllUserDataCookies } from './routes/finance';
+import { financeRoutes, resolveEffectiveAllocationRules, getSavedAllocationRules, getRecurringBills, reconcileRecurringBillsAndTransactions, doesTransactionMatchRecurringBill, getSavedGoalHorizons, resolveGoalHorizon, getSavedMmfSettings, saveMmfSettingsCookie, ALL_USER_DATA_COOKIES, clearAllUserDataCookies, getLastSmartBatch, getSmsBalanceDrift } from './routes/finance';
 import { riderRoutes, classifyShiftWindow, resolveEffectiveComplianceDeadlines, resolveEffectiveMaintenanceSchedules, resolveEffectiveRiderLogs, reconcileRiderShiftLogsWithTransactions, getOdometerConfig, getStrictSaverConfig, getPlatformRemittanceConfig, getRoadsideIncidents, getWeeklyBatchPot, getWeeklyRestDays, resolveEffectiveBatchPot } from './routes/rider';
 import { traderRoutes, getSavedTraderLogs, getSavedTraderCredits, getTraderConfig } from './routes/trader';
 import { salariedRoutes, getSalariedConfig, resolveEffectiveSalariedLoans } from './routes/salaried';
@@ -1157,12 +1157,32 @@ app.get('/', async (c) => {
     todayIso: todayIsoStr,
   });
 
+  const lastSmartBatch = getLastSmartBatch(c, userId);
+  const rawSmsDrift = getSmsBalanceDrift(c, userId);
+  const driftOwnedAcc = rawSmsDrift ? accs.find((a: any) => String(a.id) === String(rawSmsDrift.account_id)) : null;
+  const activeSmsDrift = (rawSmsDrift && driftOwnedAcc)
+    ? (() => {
+        const liveTracked = Math.round(Number(driftOwnedAcc.balance || 0) * 100) / 100;
+        const diff = Math.round((liveTracked - Number(rawSmsDrift.sms_balance || 0)) * 100) / 100;
+        return Math.abs(diff) >= 1
+          ? {
+              ...rawSmsDrift,
+              account_name: String(driftOwnedAcc.name || rawSmsDrift.account_name),
+              tracked_balance: liveTracked,
+              diff_kes: diff,
+            }
+          : null;
+      })()
+    : null;
+
   const html = renderFinanceDashboard({
     accounts: accs,
     transactions: txs,
     rider_logs: effectiveRiderLogs,
     notifications: smartNotifications,
     smart_intelligence: systemIntelligence,
+    last_smart_batch: lastSmartBatch,
+    sms_balance_drift: activeSmsDrift,
     smart_holding_pot: homeSmartHoldingPot,
     goals: goals || [],
     budgets: categoryBudgets,

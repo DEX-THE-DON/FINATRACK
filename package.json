@@ -7,7 +7,7 @@
     "dev": "tsx watch src/server.ts",
     "build": "tsc --noEmit",
     "start": "tsx src/server.ts",
-    "test": "tsx src/utils/math.test.ts && tsx src/utils/mpesa.test.ts && tsx src/utils/bankSms.test.ts && tsx src/utils/paystack.test.ts && tsx src/utils/smartEngine.test.ts",
+    "test": "tsx src/utils/math.test.ts && tsx src/utils/mpesa.test.ts && tsx src/utils/bankSms.test.ts && tsx src/utils/paystack.test.ts && tsx src/utils/smartEngine.test.ts && tsx src/utils/security.test.ts",
     "pages:dev": "wrangler pages dev static",
     "cap:sync": "npx cap sync android",
     "cap:open": "npx cap open android",
@@ -28,7 +28,7 @@
     "@supabase/supabase-js": "^2.116.0",
     "decimal.js": "^10.6.0",
     "hono": "^4.13.7",
-    "zod": "^4.6.2"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/node": "^22.20.2",

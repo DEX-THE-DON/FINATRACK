@@ -1,3 +1,5 @@
+import { escapeHtml, safeJsonForScript } from '../utils/security';
+
 export function renderRiderDashboard(data: any): string {
   const {
     active_bike = null,
@@ -36,7 +38,7 @@ export function renderRiderDashboard(data: any): string {
     usd_to_kes = 129.0,
     current_currency = 'Ksh',
     today = new Date().toISOString().slice(0, 10),
-    username = 'Dennis',
+    username = 'Member',
     email = '',
     is_logged_in = false,
     active_profile = 'RIDER',
@@ -642,8 +644,23 @@ export function renderRiderDashboard(data: any): string {
         }
     </style>
     <script>
+        window.HAS_SERVER_RIDER_PIN = ${has_quick_pin ? 'true' : 'false'};
+        function escHtml(s) {
+            return String(s == null ? '' : s)
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        }
+        function getCsrfToken() {
+            var meta = document.querySelector('meta[name="csrf-token"]');
+            if (meta && meta.getAttribute('content')) return meta.getAttribute('content');
+            var m = document.cookie.match(/(?:^|;\s*)finatrack_csrf=([^;]+)/);
+            return m ? decodeURIComponent(m[1]) : '';
+        }
         const USD_TO_KES = ${usd_to_kes};
-        const bikesData = ${JSON.stringify(bikes)};
+        const bikesData = ${safeJsonForScript(bikes)};
         let currentPowerType = '${activePowerType}';
         let deferredPrompt = null;
 
@@ -1269,7 +1286,7 @@ export function renderRiderDashboard(data: any): string {
         var STRICT_SAVE_UNSPENT_LUNCH = ${saveUnspentLunch ? 'true' : 'false'};
         var STRICT_SHORTFALL = ${cumulativeOverdueKes};
         var STRICT_EXPECTED_ACC_BALANCE = ${expectedSavingsAccountBalance};
-        var STRICT_SAVINGS_ACC_NAME = ${JSON.stringify(savingsAccountName)};
+        var STRICT_SAVINGS_ACC_NAME = ${safeJsonForScript(savingsAccountName)};
 
         function onStrictSavingsAccChange(sel) {
             if (!sel || !sel.selectedOptions || !sel.selectedOptions[0]) return;
@@ -2059,7 +2076,7 @@ export function renderRiderDashboard(data: any): string {
                         frontImg.classList.remove('hidden');
                     }
                     if (frontMeta) {
-                        frontMeta.innerHTML = '<span class="text-emerald-600 dark:text-emerald-400 font-extrabold">✅ 🪪 Front Attached</span> • ' + _pendingNewDocScans.front.name + ' (' + _pendingNewDocScans.front.sizeKb + ' KB)';
+                        frontMeta.innerHTML = '<span class="text-emerald-600 dark:text-emerald-400 font-extrabold">✅ 🪪 Front Attached</span> • ' + escHtml(_pendingNewDocScans.front.name) + ' (' + escHtml(_pendingNewDocScans.front.sizeKb) + ' KB)';
                     }
                 } else {
                     frontSlot.classList.add('opacity-60');
@@ -2078,7 +2095,7 @@ export function renderRiderDashboard(data: any): string {
                         backImg.classList.remove('hidden');
                     }
                     if (backMeta) {
-                        backMeta.innerHTML = '<span class="text-emerald-600 dark:text-emerald-400 font-extrabold">✅ 🔄 Back Attached</span> • ' + _pendingNewDocScans.back.name + ' (' + _pendingNewDocScans.back.sizeKb + ' KB)';
+                        backMeta.innerHTML = '<span class="text-emerald-600 dark:text-emerald-400 font-extrabold">✅ 🔄 Back Attached</span> • ' + escHtml(_pendingNewDocScans.back.name) + ' (' + escHtml(_pendingNewDocScans.back.sizeKb) + ' KB)';
                     }
                 } else {
                     backSlot.classList.add('opacity-60');
@@ -2566,11 +2583,11 @@ export function renderRiderDashboard(data: any): string {
                     if (analysis.notesSummary && notesInput && !notesInput.value) notesInput.value = analysis.notesSummary;
                 }
                 if (statusBanner) {
-                    var dobMsg = analysis.detectedDob ? ' • 🛡️ Ignored Birth Date (' + analysis.detectedDob + ')' : '';
+                    var dobMsg = analysis.detectedDob ? ' • 🛡️ Ignored Birth Date (' + escHtml(analysis.detectedDob) + ')' : '';
                     if (analysis.expiryDate) {
-                        statusBanner.innerHTML = '✅ Found Expiry Date: <strong>' + analysis.expiryDate + '</strong>' + dobMsg + (analysis.notesSummary ? ' • ' + analysis.notesSummary : '') + ' (Updated in Edit form below!)';
+                        statusBanner.innerHTML = '✅ Found Expiry Date: <strong>' + escHtml(analysis.expiryDate) + '</strong>' + dobMsg + (analysis.notesSummary ? ' • ' + escHtml(analysis.notesSummary) : '') + ' (Updated in Edit form below!)';
                     } else {
-                        statusBanner.innerHTML = 'ℹ️ Details extracted' + dobMsg + (analysis.notesSummary ? ' (' + analysis.notesSummary + ')' : '') + (!hasBack ? '. Attach 🔄 Back Side to read Driving License expiry date!' : '');
+                        statusBanner.innerHTML = 'ℹ️ Details extracted' + dobMsg + (analysis.notesSummary ? ' (' + escHtml(analysis.notesSummary) + ')' : '') + (!hasBack ? '. Attach 🔄 Back Side to read Driving License expiry date!' : '');
                     }
                 }
             } catch (e) {
@@ -2739,7 +2756,7 @@ export function renderRiderDashboard(data: any): string {
             } catch (err) {
                 console.warn('Camera access error:', err);
                 if (statusEl) {
-                    statusEl.innerHTML = '⚠️ Could not access live camera (' + (err && err.message ? err.message : 'Permission denied or no webcam found') + '). Use <strong>&quot;📱 Select / Capture Photo from Device&quot;</strong> below!';
+                    statusEl.innerHTML = '⚠️ Could not access live camera (' + escHtml(err && err.message ? err.message : 'Permission denied or no webcam found') + '). Use <strong>&quot;📱 Select / Capture Photo from Device&quot;</strong> below!';
                     statusEl.classList.remove('hidden');
                 }
                 if (snapBtn) snapBtn.classList.add('hidden');
@@ -3262,7 +3279,7 @@ export function renderRiderDashboard(data: any): string {
 
     ${toast ? `
     <div id="toast-banner" class="bg-blue-600 text-white px-4 py-2.5 text-center text-sm font-semibold shadow-md flex items-center justify-center gap-2">
-        <span>✅ ${toast}</span>
+        <span>✅ ${escapeHtml(toast)}</span>
         <button onclick="document.getElementById('toast-banner').remove()" class="ml-4 text-blue-200 hover:text-white">✕</button>
     </div>` : ''}
 
@@ -3314,7 +3331,7 @@ export function renderRiderDashboard(data: any): string {
                 ${is_logged_in ? `
                 <div class="flex items-center space-x-1.5 bg-blue-50 dark:bg-blue-950/60 border border-blue-200 dark:border-blue-800/80 px-2.5 py-1.5 rounded-xl shadow-xs">
                     <span class="text-xs">👤</span>
-                    <span class="text-xs font-bold text-blue-800 dark:text-blue-300 max-w-[90px] truncate hidden sm:inline">${username}</span>
+                    <span class="text-xs font-bold text-blue-800 dark:text-blue-300 max-w-[90px] truncate hidden sm:inline">${escapeHtml(username)}</span>
                     <form action="/auth/logout" method="POST" class="inline m-0 p-0">
                         <input type="hidden" name="redirect_to" value="/rider">
                         <button type="submit" title="Logout" class="text-[11px] text-rose-500 dark:text-rose-400 font-bold hover:underline ml-0.5">✕</button>
@@ -3357,17 +3374,17 @@ export function renderRiderDashboard(data: any): string {
                               return `
                             <div class="p-3 hover:bg-gray-50 dark:hover:bg-gray-800/60 transition flex items-start justify-between gap-2.5">
                                 <div class="flex items-start gap-2.5 min-w-0">
-                                    <span class="text-lg shrink-0 mt-0.5">${n.icon || '🔔'}</span>
+                                    <span class="text-lg shrink-0 mt-0.5">${escapeHtml(n.icon || '🔔')}</span>
                                     <div class="min-w-0">
                                         <div class="flex items-center gap-1.5 flex-wrap">
-                                            <p class="text-xs font-extrabold text-gray-900 dark:text-white truncate">${n.title}</p>
-                                            <span class="text-[9px] font-black px-1.5 py-0.2 rounded border ${pillCls}">${n.urgency}</span>
+                                            <p class="text-xs font-extrabold text-gray-900 dark:text-white truncate">${escapeHtml(n.title)}</p>
+                                            <span class="text-[9px] font-black px-1.5 py-0.2 rounded border ${pillCls}">${escapeHtml(n.urgency)}</span>
                                         </div>
-                                        <p class="text-[11px] text-gray-500 dark:text-gray-400 mt-0.5 leading-snug">${n.subtitle}</p>
+                                        <p class="text-[11px] text-gray-500 dark:text-gray-400 mt-0.5 leading-snug">${escapeHtml(n.subtitle)}</p>
                                     </div>
                                 </div>
-                                <a href="${n.action_href || '#'}" onclick="document.getElementById('rider-notif-dropdown')?.classList.add('hidden')" class="shrink-0 px-2.5 py-1.5 bg-blue-600 hover:bg-blue-500 text-white font-bold rounded-lg text-[10px] transition whitespace-nowrap shadow-2xs">
-                                    ${n.action_label || 'Open →'}
+                                <a href="${escapeHtml(n.action_href || '#')}" onclick="document.getElementById('rider-notif-dropdown')?.classList.add('hidden')" class="shrink-0 px-2.5 py-1.5 bg-blue-600 hover:bg-blue-500 text-white font-bold rounded-lg text-[10px] transition whitespace-nowrap shadow-2xs">
+                                    ${escapeHtml(n.action_label || 'Open →')}
                                 </a>
                             </div>`;
                             }).join('')}
@@ -3406,7 +3423,7 @@ export function renderRiderDashboard(data: any): string {
                 </div>
                 <div>
                     <h2 class="text-base sm:text-lg font-black text-gray-900 dark:text-white leading-tight">
-                        ${is_logged_in ? `Welcome back, <span class="text-blue-600 dark:text-blue-400 font-extrabold">${username}</span>!` : `Welcome to <span class="text-blue-600 dark:text-blue-400 font-extrabold">Rider Fleet Tracker</span>!`}
+                        ${is_logged_in ? `Welcome back, <span class="text-blue-600 dark:text-blue-400 font-extrabold">${escapeHtml(username)}</span>!` : `Welcome to <span class="text-blue-600 dark:text-blue-400 font-extrabold">Rider Fleet Tracker</span>!`}
                     </h2>
                     <p class="text-xs text-gray-500 dark:text-gray-400 mt-0.5">Dynamic EV battery swap &amp; ICE fuel intelligence with automatic financial ledger synchronization.</p>
                 </div>
@@ -3418,7 +3435,7 @@ export function renderRiderDashboard(data: any): string {
                 ${is_logged_in ? `
                 <span class="px-3 py-1.5 bg-blue-50 dark:bg-blue-950/60 border border-blue-200 dark:border-blue-800/60 text-blue-700 dark:text-blue-300 font-bold rounded-xl flex items-center gap-1.5 shadow-2xs">
                     <span class="w-2 h-2 rounded-full bg-blue-500 animate-pulse"></span>
-                    <span>Authenticated (${username})</span>
+                    <span>Authenticated (${escapeHtml(username)})</span>
                 </span>
                 ` : `
                 <a href="/login" class="px-3.5 py-1.5 bg-blue-600 hover:bg-blue-500 text-white font-bold rounded-xl flex items-center gap-1.5 shadow-xs transition active:scale-95">
@@ -3528,9 +3545,9 @@ export function renderRiderDashboard(data: any): string {
                         <label class="block text-[11px] font-bold text-indigo-300 mb-1">🏦 6. Target Account You Save To (Synced with Finance Hub)</label>
                         <select name="savings_account_id" id="strict_savings_acc_select" onchange="onStrictSavingsAccChange(this)" class="w-full p-2 bg-slate-900 border border-indigo-700 rounded-xl font-bold text-indigo-200 text-xs">
                             <option value="">-- Custom / Strict Savings Vault --</option>
-                            ${(accounts || []).map((a: any) => `<option value="${a.id}" data-accname="${a.name}" data-balance="${Number(a.balance || 0)}" ${String(savingsAccountId) === String(a.id) ? 'selected' : ''}>${a.name} (${a.account_type}) - Balance: Ksh ${Number(a.balance || 0).toLocaleString()}</option>`).join('')}
+                            ${(accounts || []).map((a: any) => `<option value="${escapeHtml(a.id)}" data-accname="${escapeHtml(a.name)}" data-balance="${Number(a.balance || 0)}" ${String(savingsAccountId) === String(a.id) ? 'selected' : ''}>${escapeHtml(a.name)} (${escapeHtml(a.account_type)}) - Balance: Ksh ${Number(a.balance || 0).toLocaleString()}</option>`).join('')}
                         </select>
-                        <input type="hidden" id="strict_savings_acc_name_input" name="savings_account_name" value="${savingsAccountName}">
+                        <input type="hidden" id="strict_savings_acc_name_input" name="savings_account_name" value="${escapeHtml(savingsAccountName)}">
                     </div>
                     <div>
                         <label class="block text-[11px] font-bold text-purple-300 mb-1">💰 7. Current Account Balance (Finance Hub)</label>
@@ -3693,18 +3710,18 @@ export function renderRiderDashboard(data: any): string {
                     <div class="space-y-0.5 text-[11px]">
                         <div class="flex items-center gap-2 flex-wrap">
                             <span class="font-black ${isRestDayToday ? 'text-indigo-200' : 'text-amber-300'}">
-                                ${isRestDayToday ? `🛋️ ${restDayLabel} Active` : `📅 Smart ${workDaysPerWeek}-Day Flexible Schedule`}
+                                ${isRestDayToday ? `🛋️ ${escapeHtml(restDayLabel)} Active` : `📅 Smart ${workDaysPerWeek}-Day Flexible Schedule`}
                             </span>
                             <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-800 text-gray-200 border border-slate-700">
                                 ${uniqueDaysLoggedThisWeek}/${workDaysPerWeek} Work Days Done
                             </span>
                             ${flex_schedule?.learnedPeakDay ? `
                             <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-                                🧠 Peak: ${flex_schedule.learnedPeakDay.charAt(0) + flex_schedule.learnedPeakDay.slice(1).toLowerCase()}s
+                                🧠 Peak: ${escapeHtml(flex_schedule.learnedPeakDay.charAt(0) + flex_schedule.learnedPeakDay.slice(1).toLowerCase())}s
                             </span>
                             ` : ''}
                         </div>
-                        <p class="text-[11px] text-gray-300">${flex_schedule?.smartAdvice || `Usual off day: ${preferredOffDay === 'DYNAMIC' ? 'Flexible' : preferredOffDay.charAt(0) + preferredOffDay.slice(1).toLowerCase()} (changeable anytime).`}</p>
+                        <p class="text-[11px] text-gray-300">${escapeHtml(flex_schedule?.smartAdvice || `Usual off day: ${preferredOffDay === 'DYNAMIC' ? 'Flexible' : preferredOffDay.charAt(0) + preferredOffDay.slice(1).toLowerCase()} (changeable anytime).`)}</p>
                     </div>
                     <form action="/rider/rest-day/toggle" method="POST" class="shrink-0">
                         <input type="hidden" name="date" value="${today}">
@@ -3858,8 +3875,8 @@ export function renderRiderDashboard(data: any): string {
                         </button>
                     </form>
                     ${hp.ringFencedPotKes > 0 ? `
-                    <form action="/rider/batch-pot/disburse" method="POST" class="inline" onsubmit="return confirm('Settle all ${hp.pendingItemsCount} remaining closeout items (Ksh ${hp.ringFencedPotKes.toLocaleString()}) via clean Internal Transfers from ${hp.sourceAccountName} now?');">
-                        <input type="hidden" name="source_account_id" value="${hp.sourceAccountId || ''}">
+                    <form action="/rider/batch-pot/disburse" method="POST" class="inline" onsubmit="return confirm('Settle all ${hp.pendingItemsCount} remaining closeout items (Ksh ${hp.ringFencedPotKes.toLocaleString()}) via clean Internal Transfers from ${escapeHtml(String(hp.sourceAccountName || '').replace(/['\\]/g, ''))} now?');">
+                        <input type="hidden" name="source_account_id" value="${escapeHtml(hp.sourceAccountId || '')}">
                         <button type="submit" class="px-3.5 py-1.5 bg-gradient-to-r from-amber-500 to-emerald-500 hover:from-amber-400 hover:to-emerald-400 text-slate-950 text-xs font-black rounded-xl transition shadow-md flex items-center gap-1.5 active:scale-95">
                             <span>🚀 Disburse All Remaining (Ksh ${hp.ringFencedPotKes.toLocaleString()})</span>
                         </button>
@@ -3876,9 +3893,9 @@ export function renderRiderDashboard(data: any): string {
             <!-- Flexible Trigger Alert Banner + Semantic Color-Code Key -->
             <div class="p-3 rounded-2xl border ${hp.shouldPromptCloseout ? 'bg-amber-500/20 border-amber-400/70 border-l-4 border-l-amber-400 text-amber-200' : 'bg-slate-950/75 border-slate-800 border-l-4 border-l-cyan-400 text-slate-200'} flex flex-col lg:flex-row justify-between items-start lg:items-center gap-2 text-xs">
                 <div class="flex items-center gap-2 flex-wrap">
-                    <span class="font-black">${hp.triggerHeadline}</span>
+                    <span class="font-black">${escapeHtml(hp.triggerHeadline)}</span>
                     <span class="text-[10px] font-bold px-2.5 py-0.5 rounded-full bg-slate-900/90 border border-slate-700 text-cyan-300 shrink-0">
-                        Trigger: ${hpCfg.closeout_day || 'SUNDAY'} or Ksh ${Number(hpCfg.threshold_kes || 5000).toLocaleString()}+
+                        Trigger: ${escapeHtml(hpCfg.closeout_day || 'SUNDAY')} or Ksh ${Number(hpCfg.threshold_kes || 5000).toLocaleString()}+
                     </span>
                 </div>
                 <div class="flex flex-wrap items-center gap-1.5 text-[10px] font-extrabold">
@@ -3893,7 +3910,7 @@ export function renderRiderDashboard(data: any): string {
             <!-- 1. RING-FENCED CASH METER (True Spendable vs. Locked in Holding Pot) & 2. ZERO-FEE INTEREST PARKING HACK -->
             <div class="grid grid-cols-1 md:grid-cols-4 gap-3">
                 <div class="p-3.5 rounded-2xl bg-sky-950/35 border border-sky-500/40 border-l-4 border-l-sky-400 space-y-1">
-                    <span class="text-[10px] font-extrabold uppercase tracking-wider text-sky-300">🔵 📱 Total in ${hp.sourceAccountName}</span>
+                    <span class="text-[10px] font-extrabold uppercase tracking-wider text-sky-300">🔵 📱 Total in ${escapeHtml(hp.sourceAccountName)}</span>
                     <p class="text-lg font-black text-white convertible-amount" data-kes="${hp.walletTotalBalanceKes}">Ksh ${Number(hp.walletTotalBalanceKes || 0).toLocaleString()}</p>
                     <p class="text-[10px] text-sky-200/80">Live linked source wallet balance</p>
                 </div>
@@ -3938,7 +3955,7 @@ export function renderRiderDashboard(data: any): string {
                         <label class="block text-[11px] font-bold text-emerald-300 mb-1">1. Source Holding Wallet</label>
                         <select name="source_account_id" class="w-full p-2 bg-slate-900 border border-slate-700 rounded-xl font-bold text-white text-xs">
                             <option value="">Auto-Detect M-Pesa Wallet</option>
-                            ${(accounts || []).map((a: any) => `<option value="${a.id}" ${String(hp.sourceAccountId) === String(a.id) ? 'selected' : ''}>${a.name} (Ksh ${Number(a.balance || 0).toLocaleString()})</option>`).join('')}
+                            ${(accounts || []).map((a: any) => `<option value="${escapeHtml(a.id)}" ${String(hp.sourceAccountId) === String(a.id) ? 'selected' : ''}>${escapeHtml(a.name)} (Ksh ${Number(a.balance || 0).toLocaleString()})</option>`).join('')}
                         </select>
                     </div>
                     <div>
@@ -4084,11 +4101,11 @@ export function renderRiderDashboard(data: any): string {
                             <div class="p-3 rounded-xl border ${rowColor} flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2 text-xs">
                                 <div class="space-y-0.5 pr-2">
                                     <div class="flex items-center gap-1.5 flex-wrap">
-                                        <span class="text-[10px] font-black px-2 py-0.5 rounded ${badgeColor}">${item.stepBadge}</span>
-                                        <span class="font-black text-white ${item.isSettled ? 'line-through text-emerald-300' : ''}">${item.title}</span>
+                                        <span class="text-[10px] font-black px-2 py-0.5 rounded ${badgeColor}">${escapeHtml(item.stepBadge)}</span>
+                                        <span class="font-black text-white ${item.isSettled ? 'line-through text-emerald-300' : ''}">${escapeHtml(item.title)}</span>
                                         ${item.stayParkedInMmf ? `<span class="text-[10px] px-1.5 py-0.5 rounded bg-cyan-500/25 text-cyan-200 border border-cyan-400/50 font-bold">🩵 Stay Parked in Ziidi</span>` : ''}
                                     </div>
-                                    <p class="text-[11px] text-slate-300">${item.subtitle} • Dest: <strong class="text-white">${item.destinationLabel}</strong></p>
+                                    <p class="text-[11px] text-slate-300">${escapeHtml(item.subtitle)} • Dest: <strong class="text-white">${escapeHtml(item.destinationLabel)}</strong></p>
                                 </div>
 
                                 <div class="flex items-center gap-1.5 shrink-0 self-end sm:self-center">
@@ -4100,12 +4117,12 @@ export function renderRiderDashboard(data: any): string {
                                     <span class="px-2.5 py-1 bg-emerald-500/25 text-emerald-200 border border-emerald-400/50 rounded-lg text-[10px] font-black">✓ Sent</span>
                                     ` : `
                                     <form action="/rider/batch-pot/disburse-item" method="POST" class="inline">
-                                        <input type="hidden" name="item_key" value="${item.key}">
-                                        <input type="hidden" name="title" value="${item.title}">
-                                        <input type="hidden" name="target_type" value="${item.targetType}">
-                                        <input type="hidden" name="target_id" value="${item.targetId || ''}">
-                                        <input type="hidden" name="source_account_id" value="${hp.sourceAccountId || ''}">
-                                        <input type="hidden" name="amount" value="${item.amount}">
+                                        <input type="hidden" name="item_key" value="${escapeHtml(item.key)}">
+                                        <input type="hidden" name="title" value="${escapeHtml(item.title)}">
+                                        <input type="hidden" name="target_type" value="${escapeHtml(item.targetType)}">
+                                        <input type="hidden" name="target_id" value="${escapeHtml(item.targetId || '')}">
+                                        <input type="hidden" name="source_account_id" value="${escapeHtml(hp.sourceAccountId || '')}">
+                                        <input type="hidden" name="amount" value="${Number(item.amount || 0)}">
                                         <input type="hidden" name="stay_parked" value="${item.stayParkedInMmf ? '1' : '0'}">
                                         <input type="hidden" name="total_items" value="${checklistItems.length}">
                                         <button type="submit" class="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-[10px] font-black transition active:scale-95 shadow-2xs">
@@ -4137,7 +4154,7 @@ export function renderRiderDashboard(data: any): string {
                         `}
                     </div>
                     <p class="text-[11px] text-emerald-300/90 pt-2 border-t border-slate-800">
-                        💡 <strong>True Internal Transfer Accounting:</strong> Clicking <strong>✓ Mark Sent</strong> deducts from <strong>${hp.sourceAccountName}</strong> and credits each bucket with zero double-counting of income!
+                        💡 <strong>True Internal Transfer Accounting:</strong> Clicking <strong>✓ Mark Sent</strong> deducts from <strong>${escapeHtml(hp.sourceAccountName)}</strong> and credits each bucket with zero double-counting of income!
                     </p>
                 </div>
             </div>
@@ -4153,7 +4170,7 @@ export function renderRiderDashboard(data: any): string {
                     </div>
                     <div>
                         <div class="flex items-center space-x-2">
-                            <h2 class="text-lg font-black text-gray-900 dark:text-white">${active_bike ? `Active Vehicle: ${active_bike.plate_number} (${active_bike.model_name || 'Fleet Vehicle'})` : 'No Vehicle Registered Yet'}</h2>
+                            <h2 class="text-lg font-black text-gray-900 dark:text-white">${active_bike ? `Active Vehicle: ${escapeHtml(active_bike.plate_number)} (${escapeHtml(active_bike.model_name || 'Fleet Vehicle')})` : 'No Vehicle Registered Yet'}</h2>
                             ${active_bike ? `
                             <span class="px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider ${activePowerType === 'ELECTRIC' ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300' : (activePowerType === 'HYBRID' ? 'bg-cyan-100 dark:bg-cyan-950 text-cyan-700 dark:text-cyan-300' : (activePowerType === 'DIESEL' ? 'bg-orange-100 dark:bg-orange-950 text-orange-700 dark:text-orange-300' : 'bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-300'))}">
                                 ${activePowerType === 'ELECTRIC' ? '⚡ Electric EV' : (activePowerType === 'HYBRID' ? '🔋 Hybrid Electric' : (activePowerType === 'DIESEL' ? '🛢️ Diesel Engine (ICE)' : '⛽ Petrol Engine (ICE)'))}
@@ -4162,7 +4179,7 @@ export function renderRiderDashboard(data: any): string {
                                 Quick Setup
                             </span>`}
                         </div>
-                        <p class="text-xs text-gray-500 dark:text-gray-400">${active_bike ? `Strict Net Take-Home Floor: <strong class="convertible-amount text-emerald-600 dark:text-emerald-400 font-bold" data-kes="${active_bike?.daily_target || strictNetFloor}">Ksh ${(Number(active_bike?.daily_target) || strictNetFloor).toLocaleString(undefined, {minimumFractionDigits: 2})}</strong> (Required Gross: Ksh ${requiredGrossBeforeHome.toLocaleString()}) • Managed by ${active_bike?.owner_name || username}` : 'Register your car (Uber/Bolt), motorbike or electric EV below to start tracking shifts & finance.'}</p>
+                        <p class="text-xs text-gray-500 dark:text-gray-400">${active_bike ? `Strict Net Take-Home Floor: <strong class="convertible-amount text-emerald-600 dark:text-emerald-400 font-bold" data-kes="${active_bike?.daily_target || strictNetFloor}">Ksh ${(Number(active_bike?.daily_target) || strictNetFloor).toLocaleString(undefined, {minimumFractionDigits: 2})}</strong> (Required Gross: Ksh ${requiredGrossBeforeHome.toLocaleString()}) • Managed by ${escapeHtml(active_bike?.owner_name || username)}` : 'Register your car (Uber/Bolt), motorbike or electric EV below to start tracking shifts & finance.'}</p>
                     </div>
                 </div>
 
@@ -4212,24 +4229,24 @@ export function renderRiderDashboard(data: any): string {
                 <div class="p-3.5 rounded-2xl border ${b.is_active ? 'bg-blue-50/60 dark:bg-blue-950/40 border-blue-300 dark:border-blue-700' : 'bg-gray-50 dark:bg-gray-800/60 border-gray-200 dark:border-gray-700'} flex justify-between items-center">
                     <div class="space-y-0.5">
                         <div class="flex items-center space-x-2">
-                            <span class="font-black text-sm text-gray-900 dark:text-white font-mono">${b.plate_number}</span>
+                            <span class="font-black text-sm text-gray-900 dark:text-white font-mono">${escapeHtml(b.plate_number)}</span>
                             <span class="text-[10px] px-2 py-0.5 rounded-full font-bold ${b.power_type === 'ELECTRIC' ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300' : (b.power_type === 'HYBRID' ? 'bg-cyan-100 dark:bg-cyan-950 text-cyan-700 dark:text-cyan-300' : (b.power_type === 'DIESEL' ? 'bg-orange-100 dark:bg-orange-950 text-orange-700 dark:text-orange-300' : 'bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-300'))}">
                                 ${b.power_type === 'ELECTRIC' ? '⚡ EV' : (b.power_type === 'HYBRID' ? '🔋 Hybrid' : (b.power_type === 'DIESEL' ? '🛢️ Diesel' : '⛽ Petrol'))}
                             </span>
                         </div>
-                        <p class="text-xs text-gray-500 dark:text-gray-400">${b.model_name || 'Vehicle'} • Target: <strong class="convertible-amount font-bold text-gray-800 dark:text-gray-200" data-kes="${b.daily_target}">Ksh ${(Number(b.daily_target) || 0).toLocaleString(undefined, {minimumFractionDigits: 2})}</strong></p>
+                        <p class="text-xs text-gray-500 dark:text-gray-400">${escapeHtml(b.model_name || 'Vehicle')} • Target: <strong class="convertible-amount font-bold text-gray-800 dark:text-gray-200" data-kes="${b.daily_target}">Ksh ${(Number(b.daily_target) || 0).toLocaleString(undefined, {minimumFractionDigits: 2})}</strong></p>
                     </div>
                     <div class="flex items-center space-x-1.5">
                         ${b.is_active ? `
                         <span class="px-2.5 py-1 bg-blue-600 text-white font-bold text-xs rounded-xl shadow-2xs">Active</span>
                         ` : `
-                        <form action="/bikes/activate/${b.id}" method="POST">
+                        <form action="/bikes/activate/${escapeHtml(b.id)}" method="POST">
                             <button type="submit" class="px-2.5 py-1 bg-white dark:bg-gray-700 hover:bg-gray-100 border border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-200 font-bold text-xs rounded-xl transition active:scale-95">
                                 Select
                             </button>
                         </form>
                         `}
-                        <form action="/bikes/delete/${b.id}" method="POST" onsubmit="return confirm('Remove vehicle ${b.plate_number} from fleet?');">
+                        <form action="/bikes/delete/${escapeHtml(b.id)}" method="POST" onsubmit="return confirm('Remove vehicle ${escapeHtml(String(b.plate_number || '').replace(/['\\]/g, ''))} from fleet?');">
                             <button type="submit" title="Remove vehicle" class="p-1.5 text-gray-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/50 rounded-lg transition active:scale-95">
                                 🗑️
                             </button>
@@ -4387,7 +4404,7 @@ export function renderRiderDashboard(data: any): string {
                                 <span>Fuel &amp; Battery Swap Station Leaderboard</span>
                                 ${bestStationItem ? `
                                 <span class="text-[10px] bg-cyan-500/20 text-cyan-300 border border-cyan-400/30 font-extrabold px-2 py-0.5 rounded-full">
-                                    ⭐ Best Mileage: ${bestStationItem.station}
+                                    ⭐ Best Mileage: ${escapeHtml(bestStationItem.station)}
                                 </span>` : ''}
                             </h2>
                             <p class="text-[11px] text-emerald-200/80">Stations ranked by lowest Cost per Km (KES/km) &amp; highest mileage per shilling</p>
@@ -4401,7 +4418,7 @@ export function renderRiderDashboard(data: any): string {
                         <div class="flex items-center justify-between text-xs">
                             <div class="flex items-center gap-2">
                                 <span class="text-sm">${st.isEv ? '🔋' : '⛽'}</span>
-                                <span class="font-extrabold text-white">${st.station}</span>
+                                <span class="font-extrabold text-white">${escapeHtml(st.station)}</span>
                                 ${idx === 0 && st.cpk > 0 ? `<span class="text-[9px] font-black uppercase px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">Most Economical</span>` : ''}
                             </div>
                             <span class="font-black text-cyan-300">${st.cpk > 0 ? `Ksh ${st.cpk.toFixed(2)} / km` : formatKes(st.totalSpent)}</span>
@@ -4421,7 +4438,7 @@ export function renderRiderDashboard(data: any): string {
 
                 ${bestStationItem && bestStationItem.cpk > 0 ? `
                 <div class="p-2.5 bg-emerald-950/60 border border-emerald-700/40 rounded-xl text-[11px] text-emerald-200">
-                    💡 <strong>Station Verdict:</strong> Refueling/swapping at <strong>${bestStationItem.station}</strong> averages <strong class="text-white">Ksh ${bestStationItem.cpk.toFixed(2)}/km</strong> across ${formatNum(bestStationItem.totalKm)} km.
+                    💡 <strong>Station Verdict:</strong> Refueling/swapping at <strong>${escapeHtml(bestStationItem.station)}</strong> averages <strong class="text-white">Ksh ${bestStationItem.cpk.toFixed(2)}/km</strong> across ${formatNum(bestStationItem.totalKm)} km.
                 </div>` : ''}
             </div>
         </div>
@@ -4438,7 +4455,7 @@ export function renderRiderDashboard(data: any): string {
                 </div>
                 <div class="flex items-center space-x-2">
                     ${lastShift ? `
-                    <button type="button" onclick="shareStintWhatsApp('${lastShift.date}', '${lastShift.start_time || '11:00'}', '${lastShift.end_time || '22:00'}', ${lastShift.shift_hours || 8}, ${lastShift.trips_completed || 0}, ${lastShift.total_earned || 0}, ${lastShift.fuel_cost || 0}, ${lastShift.food_spent || 0}, ${lastShift.airtime_spent || 0}, ${lastShift.misc_expenses || 0}, ${lastShiftNet}, '${lastShift.power_type || activePowerType}', '${active_bike ? active_bike.plate_number : ''}')" class="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 border border-emerald-400 rounded-xl text-xs font-bold text-white transition flex items-center space-x-1.5 shadow-sm active:scale-95" title="Share last shift to WhatsApp">
+                    <button type="button" onclick="shareStintWhatsApp('${escapeHtml(String(lastShift.date || '').replace(/['\\]/g, ''))}', '${escapeHtml(String(lastShift.start_time || '11:00').replace(/['\\]/g, ''))}', '${escapeHtml(String(lastShift.end_time || '22:00').replace(/['\\]/g, ''))}', ${Number(lastShift.shift_hours) || 8}, ${Number(lastShift.trips_completed) || 0}, ${Number(lastShift.total_earned) || 0}, ${Number(lastShift.fuel_cost) || 0}, ${Number(lastShift.food_spent) || 0}, ${Number(lastShift.airtime_spent) || 0}, ${Number(lastShift.misc_expenses) || 0}, ${Number(lastShiftNet) || 0}, '${escapeHtml(String(lastShift.power_type || activePowerType).replace(/['\\]/g, ''))}', '${escapeHtml(String(active_bike ? active_bike.plate_number : '').replace(/['\\]/g, ''))}')" class="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 border border-emerald-400 rounded-xl text-xs font-bold text-white transition flex items-center space-x-1.5 shadow-sm active:scale-95" title="Share last shift to WhatsApp">
                         <span>📲 Share to WhatsApp</span>
                     </button>
                     ` : ''}
@@ -4648,7 +4665,7 @@ export function renderRiderDashboard(data: any): string {
                 <div>
                     <label class="block text-xs font-semibold text-gray-600 dark:text-gray-400 mb-1">Assigned Vehicle / Bike / EV</label>
                     <select name="bike_id" onchange="onBikeSelectChanged(this.value)" class="w-full p-2.5 border dark:border-gray-700 dark:bg-gray-800 rounded-xl text-base sm:text-sm font-bold">
-                        ${bikes.length > 0 ? `<optgroup label="🚘 My Registered Fleet">${bikes.map((b: any) => `<option value="${b.id}" ${b.is_active ? 'selected' : ''}>${b.plate_number} (${b.model_name || 'Vehicle'}) - ${b.power_type === 'ELECTRIC' ? '⚡ EV' : '⛽ ICE'}</option>`).join('')}</optgroup>` : ''}
+                        ${bikes.length > 0 ? `<optgroup label="🚘 My Registered Fleet">${bikes.map((b: any) => `<option value="${escapeHtml(b.id)}" ${b.is_active ? 'selected' : ''}>${escapeHtml(b.plate_number)} (${escapeHtml(b.model_name || 'Vehicle')}) - ${b.power_type === 'ELECTRIC' ? '⚡ EV' : '⛽ ICE'}</option>`).join('')}</optgroup>` : ''}
                         <optgroup label="🛵 Motorbikes &amp; Delivery Bikes (Petrol &amp; Electric EV)">
                             <option value="PRESET_MOTO_DELIVERY">🛵 Delivery Motorbike (Uber Eats / Glovo / Bolt Food)</option>
                             <option value="PRESET_MOTO_DELIVERY_EV">🔋 Electric Delivery Bike — EV (Uber / Glovo / Bolt)</option>
@@ -4889,7 +4906,7 @@ export function renderRiderDashboard(data: any): string {
                 <div>
                     <label class="block text-xs font-semibold text-gray-600 dark:text-gray-400 mb-1">Target Account (Sync Income & Expenses with Finance Hub)</label>
                     <select name="earnings_account_id" class="w-full p-2.5 border dark:border-gray-700 dark:bg-gray-800 rounded-xl text-base sm:text-sm font-medium text-emerald-600">
-                        ${accounts.length > 0 ? accounts.map((a: any) => `<option value="${a.id}" ${String(savingsAccountId) === String(a.id) ? 'selected' : ''}>${a.name} (Bal: Ksh ${Number(a.balance || 0).toLocaleString()} • #${a.account_number || a.account_type})</option>`).join('') : '<option value="">-- No Accounts in Finance Hub --</option>'}
+                        ${accounts.length > 0 ? accounts.map((a: any) => `<option value="${escapeHtml(a.id)}" ${String(savingsAccountId) === String(a.id) ? 'selected' : ''}>${escapeHtml(a.name)} (Bal: Ksh ${Number(a.balance || 0).toLocaleString()} • #${escapeHtml(a.account_number || a.account_type)})</option>`).join('') : '<option value="">-- No Accounts in Finance Hub --</option>'}
                         <option value="">-- Don't Sync to Any Account --</option>
                     </select>
                 </div>
@@ -5000,7 +5017,7 @@ export function renderRiderDashboard(data: any): string {
                             <div>
                                 <div class="flex items-center gap-2 flex-wrap">
                                     <strong class="text-white text-sm">Paystack Shift Gate (Live Mode)</strong>
-                                    <span class="px-2 py-0.5 rounded-full text-[10px] font-black bg-indigo-500/30 text-indigo-200 border border-indigo-400/40">Strictly for ${email || 'dex@gmail.com'}</span>
+                                    <span class="px-2 py-0.5 rounded-full text-[10px] font-black bg-indigo-500/30 text-indigo-200 border border-indigo-400/40">Strictly for ${escapeHtml(email || 'Verified Rider')}</span>
                                 </div>
                                 <p class="text-[11px] text-indigo-300 mt-0.5">
                                     Ksh ${paystack_shift_fee_kes} payment required before saving shift. Live M-Pesa / Card checkout active. Other users continue free.
@@ -5337,7 +5354,7 @@ export function renderRiderDashboard(data: any): string {
                         <div class="space-y-2">
                             <div class="flex justify-between items-start">
                                 <div>
-                                    <h4 class="font-bold text-sm text-white">${f.provider_name}</h4>
+                                    <h4 class="font-bold text-sm text-white">${escapeHtml(f.provider_name)}</h4>
                                     <span class="text-[10px] text-indigo-300">Target: Ksh ${Number(f.daily_amount || 500).toLocaleString()}/day</span>
                                 </div>
                                 <span class="text-[10px] font-black px-2 py-0.5 rounded-full ${pct >= 100 ? 'bg-emerald-500/20 text-emerald-300' : 'bg-indigo-500/20 text-indigo-300'}">
@@ -5353,7 +5370,7 @@ export function renderRiderDashboard(data: any): string {
                             </div>
                         </div>
 
-                        <form action="/rider/financing/pay/${f.id}" method="POST" class="flex gap-2 pt-2 border-t border-indigo-950">
+                        <form action="/rider/financing/pay/${escapeHtml(f.id)}" method="POST" class="flex gap-2 pt-2 border-t border-indigo-950">
                             <input type="number" step="any" name="amount" value="${f.daily_amount || 500}" class="w-24 p-1 bg-slate-900 border border-indigo-800 rounded-lg text-xs font-bold text-white text-center">
                             <button type="submit" class="flex-1 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-lg text-xs transition active:scale-95 shadow-xs">
                                 💳 Log Kodi Remittance
@@ -5502,7 +5519,7 @@ export function renderRiderDashboard(data: any): string {
                         <div>
                             <label class="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">Vehicle / Bike</label>
                             <select name="bike_id" class="w-full p-2.5 border dark:border-gray-700 dark:bg-gray-900 rounded-xl text-xs font-bold text-indigo-600 dark:text-indigo-400">
-                                ${bikes.length > 0 ? bikes.map((b: any) => `<option value="${b.id}" ${b.is_active ? 'selected' : ''}>${b.plate_number} (${b.model_name || 'Bike'})</option>`).join('') : '<option value="">-- Primary Fleet Vehicle --</option>'}
+                                ${bikes.length > 0 ? bikes.map((b: any) => `<option value="${escapeHtml(b.id)}" ${b.is_active ? 'selected' : ''}>${escapeHtml(b.plate_number)} (${escapeHtml(b.model_name || 'Bike')})</option>`).join('') : '<option value="">-- Primary Fleet Vehicle --</option>'}
                             </select>
                         </div>
                         <div>
@@ -5557,7 +5574,7 @@ export function renderRiderDashboard(data: any): string {
                             <label class="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">Deduct from Account (Optional)</label>
                             <select name="account_id" class="w-full p-2.5 border dark:border-gray-700 dark:bg-gray-900 rounded-xl text-xs font-semibold">
                                 <option value="">-- No Ledger Deduction (Cash / Outside) --</option>
-                                ${accounts.map((a: any) => `<option value="${a.id}">${a.name} (Bal: ${formatKes(a.balance)})</option>`).join('')}
+                                ${accounts.map((a: any) => `<option value="${escapeHtml(a.id)}">${escapeHtml(a.name)} (Bal: ${formatKes(a.balance)})</option>`).join('')}
                             </select>
                         </div>
                         <div>
@@ -5595,7 +5612,7 @@ export function renderRiderDashboard(data: any): string {
                         <div class="space-y-2">
                             <div class="flex justify-between items-start gap-2">
                                 <div>
-                                    <h4 class="font-bold text-gray-900 dark:text-white text-sm">${m.service_type}</h4>
+                                    <h4 class="font-bold text-gray-900 dark:text-white text-sm">${escapeHtml(m.service_type)}</h4>
                                     <div class="flex flex-wrap items-center gap-1.5 mt-0.5">
                                         <span class="text-[10px] text-gray-500 dark:text-gray-400">Every ${m.interval_weeks || 3} Weeks</span>
                                         ${loggedCost > 0 ? `<span class="text-[10px] font-black text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/60 px-1.5 py-0.5 rounded">Ksh ${loggedCost.toLocaleString()}</span>` : ''}
@@ -5610,24 +5627,24 @@ export function renderRiderDashboard(data: any): string {
                             <div class="grid grid-cols-2 gap-2 text-xs">
                                 <div class="p-2 bg-gray-50 dark:bg-gray-900 rounded-xl">
                                     <p class="text-[10px] text-gray-400">Last Serviced</p>
-                                    <p class="font-bold text-gray-800 dark:text-gray-200">${m.last_service_date || 'N/A'}</p>
+                                    <p class="font-bold text-gray-800 dark:text-gray-200">${escapeHtml(m.last_service_date || 'N/A')}</p>
                                 </div>
                                 <div class="p-2 bg-gray-50 dark:bg-gray-900 rounded-xl">
                                     <p class="text-[10px] text-gray-400">Next Due Date</p>
-                                    <p class="font-bold ${isUrgent ? 'text-amber-600 dark:text-amber-400' : 'text-emerald-600 dark:text-emerald-400'}">${m.next_due_date || 'N/A'}</p>
+                                    <p class="font-bold ${isUrgent ? 'text-amber-600 dark:text-amber-400' : 'text-emerald-600 dark:text-emerald-400'}">${escapeHtml(m.next_due_date || 'N/A')}</p>
                                 </div>
                             </div>
 
-                            ${m.notes ? `<p class="text-[11px] text-gray-600 dark:text-gray-300 bg-gray-50/70 dark:bg-gray-900/70 p-2 rounded-lg border dark:border-gray-800 font-mono">📝 ${m.notes}</p>` : ''}
+                            ${m.notes ? `<p class="text-[11px] text-gray-600 dark:text-gray-300 bg-gray-50/70 dark:bg-gray-900/70 p-2 rounded-lg border dark:border-gray-800 font-mono">📝 ${escapeHtml(m.notes)}</p>` : ''}
                         </div>
 
                         <div class="flex items-center justify-between pt-2 border-t dark:border-gray-700/60 text-xs">
-                            <form action="/rider/maintenance/service/${m.id}" method="POST">
+                            <form action="/rider/maintenance/service/${escapeHtml(m.id)}" method="POST">
                                 <button type="submit" class="px-3 py-1 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-lg text-xs transition active:scale-95">
                                     ✓ Done Today
                                 </button>
                             </form>
-                            <form action="/rider/maintenance/delete/${m.id}" method="POST" onsubmit="return confirm('Delete this maintenance schedule?');">
+                            <form action="/rider/maintenance/delete/${escapeHtml(m.id)}" method="POST" onsubmit="return confirm('Delete this maintenance schedule?');">
                                 <button type="submit" class="text-gray-400 hover:text-rose-500 text-xs p-1">Delete</button>
                             </form>
                         </div>
@@ -5932,10 +5949,11 @@ export function renderRiderDashboard(data: any): string {
                         typeBadgeClass = 'bg-slate-100 text-slate-800 dark:bg-slate-800 dark:text-slate-300';
                     }
 
-                    const safeTitle = (c.title || '').replace(/'/g, "\\'").replace(/"/g, '&quot;');
+                    const safeTitle = escapeHtml(String(c.title || '').replace(/['\\]/g, ''));
+                    const safeDocId = escapeHtml(String(c.id || '').replace(/[^a-zA-Z0-9_-]/g, ''));
 
                     return `
-                    <div class="bg-white dark:bg-gray-900 p-4 rounded-2xl border ${isUrgent ? 'border-rose-300 dark:border-rose-900 shadow-sm' : (isSoon ? 'border-amber-300 dark:border-amber-900/60' : 'border-gray-200 dark:border-gray-800')} space-y-3 flex flex-col justify-between shadow-xs" data-comp-doc-id="${c.id}" data-comp-doc-title="${(c.title || '').replace(/"/g, '&quot;')}">
+                    <div class="bg-white dark:bg-gray-900 p-4 rounded-2xl border ${isUrgent ? 'border-rose-300 dark:border-rose-900 shadow-sm' : (isSoon ? 'border-amber-300 dark:border-amber-900/60' : 'border-gray-200 dark:border-gray-800')} space-y-3 flex flex-col justify-between shadow-xs" data-comp-doc-id="${escapeHtml(c.id)}" data-comp-doc-title="${escapeHtml(c.title || '')}">
                         <div class="space-y-2.5">
                             <div class="flex justify-between items-start">
                                 <div class="flex items-center space-x-2.5">
@@ -5946,11 +5964,11 @@ export function renderRiderDashboard(data: any): string {
                                         <div class="flex items-center gap-1.5 flex-wrap">
                                             <span class="text-[9px] font-extrabold px-2 py-0.5 rounded-md ${typeBadgeClass}">${docTypeLabel}</span>
                                         </div>
-                                        <h3 class="font-bold text-gray-900 dark:text-white text-sm leading-snug mt-0.5">${c.title}</h3>
-                                        <span class="text-[10px] text-gray-500 dark:text-gray-400">Renewal Cycle: ${c.interval_months || 12} Mos</span>
+                                        <h3 class="font-bold text-gray-900 dark:text-white text-sm leading-snug mt-0.5">${escapeHtml(c.title)}</h3>
+                                        <span class="text-[10px] text-gray-500 dark:text-gray-400">Renewal Cycle: ${Number(c.interval_months || 12)} Mos</span>
                                     </div>
                                 </div>
-                                <form action="/rider/compliance/delete/${c.id}" method="POST" onsubmit="return confirm('Delete this document record?');">
+                                <form action="/rider/compliance/delete/${escapeHtml(c.id)}" method="POST" onsubmit="return confirm('Delete this document record?');">
                                     <button type="submit" title="Delete" class="text-gray-400 hover:text-rose-500 text-xs p-1">✕</button>
                                 </form>
                             </div>
@@ -5958,7 +5976,7 @@ export function renderRiderDashboard(data: any): string {
                             <div class="p-2.5 bg-gray-50 dark:bg-gray-800 rounded-xl space-y-1.5">
                                 <div class="flex justify-between items-center text-xs">
                                     <span class="text-gray-400 font-medium">Expiry Date:</span>
-                                    <span class="font-extrabold text-gray-800 dark:text-gray-200">${c.expiry_date || 'N/A'}</span>
+                                    <span class="font-extrabold text-gray-800 dark:text-gray-200">${escapeHtml(c.expiry_date || 'N/A')}</span>
                                 </div>
                                 <div class="text-center">
                                     <span class="inline-block px-2.5 py-1 rounded-lg text-xs ${badgeColor}">
@@ -5968,7 +5986,7 @@ export function renderRiderDashboard(data: any): string {
                             </div>
 
                             <!-- 🖼️ Direct Visible Document Image Preview on Card (Supports Front + Back Split View) -->
-                            <div onclick="showGloveboxModal('${c.id}', '${safeTitle}', 'both')" class="glovebox-card-preview hidden relative group cursor-pointer rounded-xl overflow-hidden border-2 border-emerald-400/80 dark:border-emerald-700 bg-slate-950 shadow-xs">
+                            <div onclick="showGloveboxModal('${safeDocId}', '${safeTitle}', 'both')" class="glovebox-card-preview hidden relative group cursor-pointer rounded-xl overflow-hidden border-2 border-emerald-400/80 dark:border-emerald-700 bg-slate-950 shadow-xs">
                                 <div class="flex w-full h-36 divide-x divide-slate-800">
                                     <div class="relative flex-1 h-full overflow-hidden">
                                         <img src="" alt="Front Side" class="glovebox-card-preview-img w-full h-full object-cover group-hover:scale-105 transition-transform duration-200">
@@ -5991,35 +6009,35 @@ export function renderRiderDashboard(data: any): string {
                                     <span class="glovebox-status-badge text-[10px] font-semibold px-2 py-0.5 rounded-full bg-gray-100 dark:bg-gray-800 text-gray-500 dark:text-gray-400">
                                         📷 No Scan Attached
                                     </span>
-                                    <button type="button" onclick="showGloveboxModal('${c.id}', '${safeTitle}', 'both')" class="glovebox-view-btn hidden px-2.5 py-1 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-[10px] font-bold transition active:scale-95 shadow-2xs cursor-pointer">
+                                    <button type="button" onclick="showGloveboxModal('${safeDocId}', '${safeTitle}', 'both')" class="glovebox-view-btn hidden px-2.5 py-1 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-[10px] font-bold transition active:scale-95 shadow-2xs cursor-pointer">
                                         👁️ View Scan(s)
                                     </button>
                                 </div>
                                 <div class="grid grid-cols-2 gap-1.5">
-                                    <button type="button" onclick="openDocCameraCapture('${c.id}', '${safeTitle}', 'front')" class="px-2 py-1.5 bg-amber-600 hover:bg-amber-500 text-white rounded-lg text-[10px] font-bold transition active:scale-95 flex items-center justify-center gap-1 shadow-2xs cursor-pointer" title="Capture Front Side (Details)">
+                                    <button type="button" onclick="openDocCameraCapture('${safeDocId}', '${safeTitle}', 'front')" class="px-2 py-1.5 bg-amber-600 hover:bg-amber-500 text-white rounded-lg text-[10px] font-bold transition active:scale-95 flex items-center justify-center gap-1 shadow-2xs cursor-pointer" title="Capture Front Side (Details)">
                                         <span>📷 Front Cam</span>
                                     </button>
                                     <label class="px-2 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg text-[10px] font-bold transition active:scale-95 flex items-center justify-center gap-1 shadow-2xs cursor-pointer" title="Upload Front Side">
                                         <span>📁 Upload Front</span>
-                                        <input type="file" id="doc-card-file-input-${c.id}" accept="image/*,application/pdf" multiple class="sr-only" onchange="attachScanToExistingDoc('${c.id}', '${safeTitle}', this, 'front')">
+                                        <input type="file" id="doc-card-file-input-${escapeHtml(c.id)}" accept="image/*,application/pdf" multiple class="sr-only" onchange="attachScanToExistingDoc('${safeDocId}', '${safeTitle}', this, 'front')">
                                     </label>
-                                    <button type="button" onclick="openDocCameraCapture('${c.id}', '${safeTitle}', 'back')" class="px-2 py-1 bg-slate-800 hover:bg-slate-700 text-indigo-200 rounded-lg text-[10px] font-bold transition active:scale-95 flex items-center justify-center gap-1 cursor-pointer" title="Capture Back Side (Expiry Dates / DL Classes)">
+                                    <button type="button" onclick="openDocCameraCapture('${safeDocId}', '${safeTitle}', 'back')" class="px-2 py-1 bg-slate-800 hover:bg-slate-700 text-indigo-200 rounded-lg text-[10px] font-bold transition active:scale-95 flex items-center justify-center gap-1 cursor-pointer" title="Capture Back Side (Expiry Dates / DL Classes)">
                                         <span>📷 +Back Cam</span>
                                     </button>
                                     <label class="px-2 py-1 bg-purple-700 hover:bg-purple-600 text-white rounded-lg text-[10px] font-bold transition active:scale-95 flex items-center justify-center gap-1 cursor-pointer" title="Upload Back Side (Expiry Dates / DL Classes)">
                                         <span>📁 +Upload Back</span>
-                                        <input type="file" accept="image/*,application/pdf" class="sr-only" onchange="attachScanToExistingDoc('${c.id}', '${safeTitle}', this, 'back')">
+                                        <input type="file" accept="image/*,application/pdf" class="sr-only" onchange="attachScanToExistingDoc('${safeDocId}', '${safeTitle}', this, 'back')">
                                     </label>
                                 </div>
                             </div>
 
-                            ${c.notes ? `<p class="text-[11px] text-gray-500 dark:text-gray-400 bg-gray-50 dark:bg-gray-800/60 p-2 rounded-lg font-mono">ℹ️ ${c.notes}</p>` : ''}
+                            ${c.notes ? `<p class="text-[11px] text-gray-500 dark:text-gray-400 bg-gray-50 dark:bg-gray-800/60 p-2 rounded-lg font-mono">ℹ️ ${escapeHtml(c.notes)}</p>` : ''}
                         </div>
 
                         <!-- Action Drawers & Buttons -->
                         <div class="space-y-2 pt-1 border-t dark:border-gray-800">
                             <div class="flex gap-2">
-                                <button type="button" onclick="toggleComplianceDrawer('${c.id}')" class="flex-1 py-1.5 bg-amber-50 dark:bg-amber-950/60 hover:bg-amber-100 dark:hover:bg-amber-900 text-amber-800 dark:text-amber-300 text-xs font-bold rounded-lg border border-amber-200 dark:border-amber-800 transition active:scale-95 flex items-center justify-center gap-1">
+                                <button type="button" onclick="toggleComplianceDrawer('${safeDocId}')" class="flex-1 py-1.5 bg-amber-50 dark:bg-amber-950/60 hover:bg-amber-100 dark:hover:bg-amber-900 text-amber-800 dark:text-amber-300 text-xs font-bold rounded-lg border border-amber-200 dark:border-amber-800 transition active:scale-95 flex items-center justify-center gap-1">
                                     <span>👁️ Edit / Renew Document</span>
                                 </button>
                             </div>
@@ -6061,7 +6079,7 @@ export function renderRiderDashboard(data: any): string {
                                         <label class="block font-bold text-amber-950 dark:text-amber-200 mb-0.5">Deduct Account (Optional)</label>
                                         <select name="account_id" class="w-full p-1.5 border border-amber-300 dark:border-amber-700 dark:bg-gray-900 rounded-lg">
                                             <option value="">-- No Ledger Deduction --</option>
-                                            ${accounts.map((a: any) => `<option value="${a.id}">${a.name} (Bal: ${formatKes(a.balance)})</option>`).join('')}
+                                            ${accounts.map((a: any) => `<option value="${escapeHtml(a.id)}">${escapeHtml(a.name)} (Bal: ${formatKes(a.balance)})</option>`).join('')}
                                         </select>
                                     </div>
                                     <div>
@@ -6169,7 +6187,7 @@ export function renderRiderDashboard(data: any): string {
                     </div>
                     <div class="flex items-end gap-1.5">
                         <input type="hidden" name="date" value="${today}">
-                        <input type="hidden" name="bike_plate" value="${active_bike ? active_bike.plate_number : ''}">
+                        <input type="hidden" name="bike_plate" value="${escapeHtml(active_bike ? active_bike.plate_number : '')}">
                         <button type="submit" class="w-full py-2 bg-rose-600 hover:bg-rose-700 text-white font-extrabold rounded-xl transition">
                             💾 Save Leak
                         </button>
@@ -6191,13 +6209,13 @@ export function renderRiderDashboard(data: any): string {
                         <div class="flex items-center gap-2 min-w-0">
                             <span class="text-lg shrink-0">${icon}</span>
                             <div class="min-w-0">
-                                <p class="font-bold text-gray-900 dark:text-white truncate">${inc.title}</p>
-                                <p class="text-[10px] text-gray-400">${inc.date}${inc.bike_plate ? ` • ${inc.bike_plate}` : ''}</p>
+                                <p class="font-bold text-gray-900 dark:text-white truncate">${escapeHtml(inc.title)}</p>
+                                <p class="text-[10px] text-gray-400">${escapeHtml(inc.date)}${inc.bike_plate ? ` • ${escapeHtml(inc.bike_plate)}` : ''}</p>
                             </div>
                         </div>
                         <div class="flex items-center gap-2 shrink-0">
                             <span class="font-black text-rose-600 dark:text-rose-400">-Ksh ${(Number(inc.amount) || 0).toLocaleString()}</span>
-                            <form action="/rider/incidents/delete/${inc.id}" method="POST" class="inline">
+                            <form action="/rider/incidents/delete/${escapeHtml(inc.id)}" method="POST" class="inline">
                                 <button type="submit" class="text-gray-400 hover:text-rose-500 font-bold">✕</button>
                             </form>
                         </div>
@@ -6314,10 +6332,10 @@ export function renderRiderDashboard(data: any): string {
                             ` : ''}
 
                             <div class="flex items-center justify-between pt-1 border-t border-gray-100 dark:border-gray-800/60">
-                                <button type="button" onclick="shareStintWhatsApp('${l.date}', '${l.start_time || '11:00'}', '${l.end_time || '22:00'}', ${l.shift_hours || 8}, ${l.trips_completed || 0}, ${l.total_earned || 0}, ${l.fuel_cost || 0}, ${l.food_spent || 0}, ${l.airtime_spent || 0}, ${l.misc_expenses || 0}, ${netShiftRemittance}, '${l.power_type || 'PETROL'}', '${active_bike ? active_bike.plate_number : ''}')" class="px-2.5 py-1 bg-emerald-50 dark:bg-emerald-950/60 hover:bg-emerald-100 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/60 rounded-lg text-xs font-bold transition flex items-center gap-1 active:scale-95">
+                                <button type="button" onclick="shareStintWhatsApp('${escapeHtml(String(l.date || '').replace(/['\\]/g, ''))}', '${escapeHtml(String(l.start_time || '11:00').replace(/['\\]/g, ''))}', '${escapeHtml(String(l.end_time || '22:00').replace(/['\\]/g, ''))}', ${Number(l.shift_hours) || 8}, ${Number(l.trips_completed) || 0}, ${Number(l.total_earned) || 0}, ${Number(l.fuel_cost) || 0}, ${Number(l.food_spent) || 0}, ${Number(l.airtime_spent) || 0}, ${Number(l.misc_expenses) || 0}, ${Number(netShiftRemittance) || 0}, '${escapeHtml(String(l.power_type || 'PETROL').replace(/['\\]/g, ''))}', '${escapeHtml(String(active_bike ? active_bike.plate_number : '').replace(/['\\]/g, ''))}')" class="px-2.5 py-1 bg-emerald-50 dark:bg-emerald-950/60 hover:bg-emerald-100 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/60 rounded-lg text-xs font-bold transition flex items-center gap-1 active:scale-95">
                                     <span>📲 Share Stint</span>
                                 </button>
-                                <form action="/rider/logs/delete/${l.id}" method="POST" onsubmit="return confirm('Delete shift log?');">
+                                <form action="/rider/logs/delete/${escapeHtml(l.id)}" method="POST" onsubmit="return confirm('Delete shift log?');">
                                     <button type="submit" class="text-rose-400 hover:text-rose-600 font-bold text-xs p-1">Delete ✕</button>
                                 </form>
                             </div>
@@ -6348,18 +6366,18 @@ export function renderRiderDashboard(data: any): string {
                                 const isHidden = idx >= shiftLimit;
                                 return `
                             <tr class="shift-item shift-desktop-item hover:bg-gray-50 dark:hover:bg-gray-800/40 transition ${isHidden ? 'hidden' : ''}" data-power-type="${isElectric ? 'ELECTRIC' : 'PETROL'}">
-                                <td class="p-4 font-medium">${l.date}</td>
+                                <td class="p-4 font-medium">${escapeHtml(l.date)}</td>
                                 <td class="p-4">
                                     <div class="flex flex-col gap-1 items-start">
                                         <span class="px-2 py-0.5 rounded-full bg-blue-100 dark:bg-blue-950 text-blue-700 dark:text-blue-300 font-bold whitespace-nowrap">
-                                            ⏰ ${l.start_time || '11:00'} – ${l.end_time || '22:00'} (${l.shift_hours}h)
+                                            ⏰ ${escapeHtml(l.start_time || '11:00')} – ${escapeHtml(l.end_time || '22:00')} (${Number(l.shift_hours)}h)
                                         </span>
                                         <div>${formatChannelBadge(l.channel || '')}</div>
                                     </div>
                                 </td>
                                 <td class="p-4">
                                     <span class="px-2 py-0.5 rounded-full font-bold text-[10px] ${isElectric ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300' : 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'}">
-                                        ${isElectric ? `🔋 ${l.fuel_station || 'SPIRO'}` : `⛽ ${l.fuel_station || 'RUBIS'}`}
+                                        ${isElectric ? `🔋 ${escapeHtml(l.fuel_station || 'SPIRO')}` : `⛽ ${escapeHtml(l.fuel_station || 'RUBIS')}`}
                                     </span>
                                 </td>
                                 <td class="p-4 font-bold text-amber-600 dark:text-amber-400">
@@ -6380,10 +6398,10 @@ export function renderRiderDashboard(data: any): string {
                                 <td class="p-4 font-extrabold text-blue-600 dark:text-blue-400 convertible-amount" data-kes="${netShiftRemittance}">Ksh ${netShiftRemittance.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})}</td>
                                 <td class="p-4 text-center">
                                     <div class="flex items-center justify-center gap-1.5">
-                                        <button type="button" onclick="shareStintWhatsApp('${l.date}', '${l.start_time || '11:00'}', '${l.end_time || '22:00'}', ${l.shift_hours || 8}, ${l.trips_completed || 0}, ${l.total_earned || 0}, ${l.fuel_cost || 0}, ${l.food_spent || 0}, ${l.airtime_spent || 0}, ${l.misc_expenses || 0}, ${netShiftRemittance}, '${l.power_type || 'PETROL'}', '${active_bike ? active_bike.plate_number : ''}')" class="p-1.5 bg-emerald-50 dark:bg-emerald-950/60 hover:bg-emerald-100 dark:hover:bg-emerald-900 text-emerald-600 dark:text-emerald-400 rounded-lg text-xs font-bold transition active:scale-95 shadow-2xs" title="Share Stint to WhatsApp">
+                                        <button type="button" onclick="shareStintWhatsApp('${escapeHtml(String(l.date || '').replace(/['\\]/g, ''))}', '${escapeHtml(String(l.start_time || '11:00').replace(/['\\]/g, ''))}', '${escapeHtml(String(l.end_time || '22:00').replace(/['\\]/g, ''))}', ${Number(l.shift_hours) || 8}, ${Number(l.trips_completed) || 0}, ${Number(l.total_earned) || 0}, ${Number(l.fuel_cost) || 0}, ${Number(l.food_spent) || 0}, ${Number(l.airtime_spent) || 0}, ${Number(l.misc_expenses) || 0}, ${Number(netShiftRemittance) || 0}, '${escapeHtml(String(l.power_type || 'PETROL').replace(/['\\]/g, ''))}', '${escapeHtml(String(active_bike ? active_bike.plate_number : '').replace(/['\\]/g, ''))}')" class="p-1.5 bg-emerald-50 dark:bg-emerald-950/60 hover:bg-emerald-100 dark:hover:bg-emerald-900 text-emerald-600 dark:text-emerald-400 rounded-lg text-xs font-bold transition active:scale-95 shadow-2xs" title="Share Stint to WhatsApp">
                                             <span>📲</span>
                                         </button>
-                                        <form action="/rider/logs/delete/${l.id}" method="POST" onsubmit="return confirm('Delete shift log?');">
+                                        <form action="/rider/logs/delete/${escapeHtml(l.id)}" method="POST" onsubmit="return confirm('Delete shift log?');">
                                             <button type="submit" class="text-rose-500 hover:text-rose-700 font-bold p-1 text-xs">Delete</button>
                                         </form>
                                     </div>
@@ -6765,13 +6783,11 @@ export function renderRiderDashboard(data: any): string {
         var riderPinBuf = '';
         var riderPinStrikes = 0;
 
-        function getStoredRiderPin() {
+        function hasStoredRiderPin() {
             try {
-                var p = localStorage.getItem('finatrack_quick_pin');
-                if (p && /^\\d{4}$/.test(p)) return p;
-                var m = document.cookie.match(/(?:^|;\\s*)finatrack_quick_pin=(\\d{4})/);
-                return m ? m[1] : null;
-            } catch (e) { return null; }
+                try { localStorage.removeItem('finatrack_quick_pin'); } catch (e) {}
+                return Boolean(window.HAS_SERVER_RIDER_PIN) || /(?:^|;\\s*)finatrack_has_pin=1/.test(document.cookie);
+            } catch (e) { return Boolean(window.HAS_SERVER_RIDER_PIN); }
         }
 
         function validatePinSetupMatch() {
@@ -6822,7 +6838,7 @@ export function renderRiderDashboard(data: any): string {
                     alert('⚠️ Please enter and confirm matching 4 digits before saving.');
                     return false;
                 }
-                localStorage.setItem('finatrack_quick_pin', val1);
+                try { localStorage.removeItem('finatrack_quick_pin'); } catch(e) {}
                 return true;
             } catch (e) {
                 return true;
@@ -6830,7 +6846,7 @@ export function renderRiderDashboard(data: any): string {
         }
 
         function switchRiderPinTab(tab) {
-            var saved = getStoredRiderPin();
+            var saved = hasStoredRiderPin();
             if (tab === 'keypad' && !saved) {
                 tab = 'setup';
             }
@@ -6856,7 +6872,7 @@ export function renderRiderDashboard(data: any): string {
             if (!modal) return;
             riderPinBuf = '';
             renderRiderPinDots();
-            var saved = getStoredRiderPin();
+            var saved = hasStoredRiderPin();
             var kpTab = document.getElementById('tab-pin-keypad');
             if (kpTab) {
                 if (!saved) {
@@ -6904,18 +6920,20 @@ export function renderRiderDashboard(data: any): string {
         }
 
         function verifyRiderPinModal() {
-            var saved = getStoredRiderPin();
             var errEl = document.getElementById('rider-pin-error');
-            if (!saved || riderPinBuf === saved) {
+            if (/^\\d{4}$/.test(riderPinBuf)) {
                 if (errEl) errEl.classList.add('hidden');
                 riderPinStrikes = 0;
                 closeRiderPinModal();
-                try {
-                    localStorage.setItem('finatrack_quick_pin', riderPinBuf);
-                } catch(e) {}
+                try { localStorage.removeItem('finatrack_quick_pin'); } catch(e) {}
                 var f = document.createElement('form');
                 f.method = 'POST';
                 f.action = '/auth/pin/verify';
+                var csrfInp = document.createElement('input');
+                csrfInp.type = 'hidden';
+                csrfInp.name = '_csrf';
+                csrfInp.value = getCsrfToken();
+                f.appendChild(csrfInp);
                 var inp = document.createElement('input');
                 inp.type = 'hidden';
                 inp.name = 'pin';
@@ -6957,10 +6975,16 @@ export function renderRiderDashboard(data: any): string {
         // 💳 PAYSTACK SHIFT GATE CONTROLLER (Strictly for dex@gmail.com)
         // -------------------------------------------------------------
         function initiateShiftPaystackPayment() {
-            var pk = '${paystack_public_key}';
-            var userEmail = '${email || 'dex@gmail.com'}';
-            var feeKes = ${paystack_shift_fee_kes};
+            var pk = ${safeJsonForScript(paystack_public_key)};
+            var userEmail = ${safeJsonForScript(email || '')};
+            var feeKes = ${Number(paystack_shift_fee_kes) || 0};
+            var riderName = ${safeJsonForScript(username || 'Member')};
             var amountSubunits = Math.round(feeKes * 100);
+
+            if (!userEmail) {
+                alert('Verified account email is required to initiate Paystack checkout.');
+                return;
+            }
 
             if (typeof PaystackPop === 'undefined') {
                 alert('Paystack SDK is loading or unavailable. Please check your internet connection.');
@@ -6982,7 +7006,7 @@ export function renderRiderDashboard(data: any): string {
                 metadata: {
                     custom_fields: [
                         { display_name: "Service", variable_name: "service", value: "Finatrack Shift Unlock" },
-                        { display_name: "Rider", variable_name: "rider", value: "${username || 'Rider'}" }
+                        { display_name: "Rider", variable_name: "rider", value: riderName }
                     ]
                 },
                 onClose: function() {
@@ -6992,14 +7016,14 @@ export function renderRiderDashboard(data: any): string {
                     }
                 },
                 callback: function(response) {
-                    var ref = response && response.reference ? response.reference : '';
+                    var ref = response && response.reference ? String(response.reference) : '';
                     var refInput = document.getElementById('shift_paystack_ref');
                     if (refInput) {
                         refInput.value = ref;
                     }
                     if (pill) {
                         pill.className = 'px-2.5 py-1 rounded-xl text-[11px] font-extrabold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 flex items-center gap-1';
-                        pill.innerHTML = '<span>✅</span> Verified (' + ref.slice(-6) + ')';
+                        pill.innerHTML = '<span>✅</span> Verified (' + escHtml(ref.slice(-6)) + ')';
                     }
                     var form = document.getElementById('rider-shift-log-form');
                     if (form) {

@@ -1,7 +1,8 @@
-import { isUserPaywalled, getPaystackConfig, verifyPaystackPayment } from './paystack';
+import { isUserPaywalled, getPaystackConfig, verifyPaystackPayment, clearUsedPaystackReferences } from './paystack';
 
 async function runPaystackTests() {
   console.log('🧪 RUNNING PAYSTACK SHIFT GATE ISOLATION TESTS...');
+  clearUsedPaystackReferences();
 
   const config = getPaystackConfig();
   console.log('✅ 1. Config loaded successfully:', {
@@ -37,19 +38,37 @@ async function runPaystackTests() {
   }
   console.log('✅ 5. All other users (free testers) bypass paywall completely');
 
-  // Test 5: Verify Mock Paystack Payment
-  const mockRes = await verifyPaystackPayment(config.secretKey, 'FT_TEST_MOCK_12345');
+  // Test 5: Mock test bypass is REJECTED by default (production mode)
+  const prodMockRes = await verifyPaystackPayment(config.secretKey, 'FT_TEST_MOCK_12345');
+  if (prodMockRes.success) {
+    throw new Error('FAIL: FT_TEST_MOCK_ must be rejected when allowTestMock is not enabled');
+  }
+  console.log('✅ 6. Production mode rejects FT_TEST_MOCK_ bypass');
+
+  // Test 6: Verify explicit Mock Paystack Payment for unit testing + replay protection
+  const mockRes = await verifyPaystackPayment(config.secretKey, 'FT_TEST_MOCK_12345', { allowTestMock: true });
   if (!mockRes.success || mockRes.amountKes !== 100) {
     throw new Error(`FAIL: Mock verification failed: ${JSON.stringify(mockRes)}`);
   }
-  console.log('✅ 6. Mock test verification succeeds for KES 100');
+  const replayRes = await verifyPaystackPayment(config.secretKey, 'FT_TEST_MOCK_12345', { allowTestMock: true });
+  if (replayRes.success) {
+    throw new Error('FAIL: Replayed Paystack reference must be rejected');
+  }
+  console.log('✅ 7. Explicit mock verification succeeds once and rejects replay');
 
-  // Test 6: Verify empty reference rejection
+  // Test 7: Empty secret key + FT_RIDER_ fails closed
+  const failClosedRes = await verifyPaystackPayment('', 'FT_RIDER_999999');
+  if (failClosedRes.success) {
+    throw new Error('FAIL: Missing secret key must fail closed even for FT_RIDER_ references');
+  }
+  console.log('✅ 8. Missing secret key fails closed for FT_RIDER_ references');
+
+  // Test 8: Verify empty reference rejection
   const emptyRes = await verifyPaystackPayment(config.secretKey, '');
   if (emptyRes.success) {
     throw new Error('FAIL: Empty reference should fail verification');
   }
-  console.log('✅ 7. Empty payment reference is correctly rejected');
+  console.log('✅ 9. Empty payment reference is correctly rejected');
 
   console.log('🎉 ALL PAYSTACK SHIFT GATE TESTS PASSED 100%!');
 }

@@ -29,7 +29,7 @@ import {
 } from '../utils/math';
 import { parseMultipleMpesaMessages } from '../utils/mpesa';
 import { parseMultipleBankMessages } from '../utils/bankSms';
-import { parseSmartCommand, inferSmartBillCategory } from '../utils/smartEngine';
+import { parseSmartCommand, inferSmartBillCategory, filterDuplicateSmsEntries } from '../utils/smartEngine';
 import { renderFinancialStatement } from '../views/statementView';
 import { Decimal } from 'decimal.js';
 import { getStrictSaverConfig, saveStrictSaverConfigCookie, getSavedRiderLogs, saveRiderLogsCookie, toggleRestDay } from './rider';
@@ -891,6 +891,83 @@ financeRoutes.post('/rest-day/toggle', async (c) => {
   return c.redirect(`/?toast=${encodeURIComponent(msg)}#target-checkers-card`, 303);
 });
 
+export interface SmartBatchUndoState {
+  id: string;
+  owner: string;
+  created_at: number;
+  tx_ids: string[];
+  ops: Array<{
+    type: 'INCOME' | 'EXPENSE' | 'TRANSFER';
+    account_id?: string | null;
+    to_account_id?: string | null;
+    amount: number;
+  }>;
+  summary: string;
+}
+
+export interface SmsBalanceDriftState {
+  owner: string;
+  account_id: string;
+  account_name: string;
+  tracked_balance: number;
+  sms_balance: number;
+  diff_kes: number;
+  detected_at: string;
+}
+
+export function getLastSmartBatch(c: any, ownerId?: string | null): SmartBatchUndoState | null {
+  try {
+    const raw = getCookie(c, 'finatrack_last_smart_batch') || '';
+    if (!raw) return null;
+    const parsed = JSON.parse(decodeURIComponent(raw));
+    if (!parsed || typeof parsed !== 'object') return null;
+    if (Date.now() - Number(parsed.created_at || 0) > 30 * 60 * 1000) return null;
+    if (ownerId !== undefined && parsed.owner && parsed.owner !== (ownerId || 'guest')) return null;
+    return parsed as SmartBatchUndoState;
+  } catch {
+    return null;
+  }
+}
+
+export function saveLastSmartBatchCookie(c: any, batch: SmartBatchUndoState | null): void {
+  try {
+    if (!batch) {
+      setCookie(c, 'finatrack_last_smart_batch', '', buildCookieOptions(c, { maxAge: 0, httpOnly: true }));
+      return;
+    }
+    setCookie(c, 'finatrack_last_smart_batch', encodeURIComponent(JSON.stringify(batch)), buildCookieOptions(c, {
+      maxAge: 30 * 60,
+      httpOnly: true,
+    }));
+  } catch {}
+}
+
+export function getSmsBalanceDrift(c: any, ownerId?: string | null): SmsBalanceDriftState | null {
+  try {
+    const raw = getCookie(c, 'finatrack_sms_drift') || '';
+    if (!raw) return null;
+    const parsed = JSON.parse(decodeURIComponent(raw));
+    if (!parsed || !parsed.account_id) return null;
+    if (ownerId !== undefined && parsed.owner && parsed.owner !== (ownerId || 'guest')) return null;
+    return parsed as SmsBalanceDriftState;
+  } catch {
+    return null;
+  }
+}
+
+export function saveSmsBalanceDriftCookie(c: any, drift: SmsBalanceDriftState | null): void {
+  try {
+    if (!drift) {
+      setCookie(c, 'finatrack_sms_drift', '', buildCookieOptions(c, { maxAge: 0, httpOnly: true }));
+      return;
+    }
+    setCookie(c, 'finatrack_sms_drift', encodeURIComponent(JSON.stringify(drift)), buildCookieOptions(c, {
+      maxAge: 7 * 24 * 60 * 60,
+      httpOnly: true,
+    }));
+  } catch {}
+}
+
 // ------------------------------------------------------------------------------
 // ⚡ UNIVERSAL 1-LINE SMART ENTRY (Shorthand Commands OR Raw M-Pesa / Bank SMS)
 // ------------------------------------------------------------------------------
@@ -908,9 +985,28 @@ financeRoutes.post('/smart-entry', async (c) => {
   const { data: accounts } = await scopeQueryByOwner(supabase.from('accounts').select('*'), userId);
   const accList = accounts || [];
 
-  const parsedEntries = parseSmartCommand(rawInput, accList, todayIso);
-  if (parsedEntries.length === 0) {
-    return c.redirect(`${redirectTo}?toast=${encodeURIComponent('⚠️ Could not detect an amount. Try e.g. "fuel 500", "uber 2500", or paste an M-Pesa SMS.')}`, 303);
+  const allParsed = parseSmartCommand(rawInput, accList, todayIso);
+  if (allParsed.length === 0) {
+    return c.redirect(`${redirectTo}?toast=${encodeURIComponent('⚠️ Could not detect an amount. Try e.g. "fuel 500", "uber 2500", "transfer 3k mpesa to ziidi", or paste an M-Pesa SMS.')}`, 303);
+  }
+
+  // 🛡️ Duplicate M-Pesa / Bank SMS Ref-Code Protection
+  let parsedEntries = allParsed;
+  let skippedDupCount = 0;
+  if (allParsed.some(e => e.ref_code)) {
+    try {
+      const { data: existingTxs } = await scopeQueryByOwner(supabase.from('transactions').select('id, description'), userId);
+      const dedup = filterDuplicateSmsEntries(allParsed, existingTxs || []);
+      parsedEntries = dedup.unique;
+      skippedDupCount = dedup.skippedCount;
+    } catch {}
+  }
+
+  if (parsedEntries.length === 0 && skippedDupCount > 0) {
+    return c.redirect(
+      `${redirectTo}?toast=${encodeURIComponent(`🛡️ Skipped ${skippedDupCount} duplicate SMS — already recorded in your ledger!`)}`,
+      303
+    );
   }
 
   let billsList: RecurringBillItem[] = [];
@@ -920,13 +1016,60 @@ financeRoutes.post('/smart-entry', async (c) => {
   } catch (e) {}
 
   const summaryParts: string[] = [];
+  const createdTxIds: string[] = [];
+  const balanceOps: SmartBatchUndoState['ops'] = [];
   const accountBalances = new Map<string, Decimal>();
+  const accountNames = new Map<string, string>();
   for (const a of accList) {
     accountBalances.set(String(a.id), toDecimal(a.balance || 0));
+    accountNames.set(String(a.id), String(a.name || 'Wallet'));
   }
+
+  let latestSmsBalanceCheck: { accountId: string; reportedBalance: number } | null = null;
 
   for (const item of parsedEntries) {
     const currentMonth = item.date.slice(0, 7);
+
+    // Handle 1-Line Smart Internal Transfers / Savings Commands
+    if (item.transaction_type === 'TRANSFER') {
+      const srcId = item.account_id;
+      const dstId = item.to_account_id;
+      if (!srcId || !dstId || srcId === dstId) {
+        continue;
+      }
+
+      const { data: insertedTx, error } = await supabase.from('transactions').insert({
+        ...(userId ? { user_id: userId } : {}),
+        account_id: srcId,
+        transaction_type: 'TRANSFER',
+        category: 'Internal Transfer',
+        amount: item.amount,
+        date: item.date,
+        description: item.description,
+      }).select().single();
+
+      if (error) {
+        console.error('Smart transfer insert failed:', error);
+        continue;
+      }
+      if (insertedTx?.id) createdTxIds.push(String(insertedTx.id));
+
+      if (accountBalances.has(srcId)) {
+        const nextSrc = accountBalances.get(srcId)!.minus(item.amount);
+        accountBalances.set(srcId, nextSrc);
+        await scopeQueryByOwner(supabase.from('accounts').update({ balance: nextSrc.toNumber() }).eq('id', srcId), userId);
+      }
+      if (accountBalances.has(dstId)) {
+        const nextDst = accountBalances.get(dstId)!.plus(item.amount);
+        accountBalances.set(dstId, nextDst);
+        await scopeQueryByOwner(supabase.from('accounts').update({ balance: nextDst.toNumber() }).eq('id', dstId), userId);
+      }
+
+      balanceOps.push({ type: 'TRANSFER', account_id: srcId, to_account_id: dstId, amount: item.amount });
+      summaryParts.push(`🔄 Ksh ${item.amount.toLocaleString()} (${accountNames.get(srcId) || 'Wallet'} → ${accountNames.get(dstId) || 'Savings'})`);
+      continue;
+    }
+
     const { data: insertedTx, error } = await supabase.from('transactions').insert({
       ...(userId ? { user_id: userId } : {}),
       account_id: item.account_id || null,
@@ -941,6 +1084,7 @@ financeRoutes.post('/smart-entry', async (c) => {
       console.error('Smart entry insert failed:', error);
       continue;
     }
+    if (insertedTx?.id) createdTxIds.push(String(insertedTx.id));
 
     // Auto-sync recurring bill if expense matches
     if (item.transaction_type === 'EXPENSE' && billsList.length > 0) {
@@ -974,6 +1118,11 @@ financeRoutes.post('/smart-entry', async (c) => {
       const next = item.transaction_type === 'INCOME' ? prev.plus(item.amount) : prev.minus(item.amount);
       accountBalances.set(item.account_id, next);
       await scopeQueryByOwner(supabase.from('accounts').update({ balance: next.toNumber() }).eq('id', item.account_id), userId);
+      balanceOps.push({ type: item.transaction_type, account_id: item.account_id, amount: item.amount });
+    }
+
+    if (item.account_id && typeof item.reported_balance === 'number' && isFinite(item.reported_balance) && item.reported_balance >= 0) {
+      latestSmsBalanceCheck = { accountId: item.account_id, reportedBalance: item.reported_balance };
     }
 
     const sign = item.transaction_type === 'INCOME' ? '+' : '-';
@@ -984,11 +1133,146 @@ financeRoutes.post('/smart-entry', async (c) => {
     saveRecurringBillsCookie(c, billsList);
   }
 
+  if (createdTxIds.length > 0) {
+    saveLastSmartBatchCookie(c, {
+      id: `sb-${Date.now()}`,
+      owner: userId || 'guest',
+      created_at: Date.now(),
+      tx_ids: createdTxIds.slice(0, 20),
+      ops: balanceOps.slice(0, 20),
+      summary: summaryParts.slice(0, 2).join(', '),
+    });
+  }
+
+  // Detect or clear SMS balance drift (e.g. M-Pesa transaction tariffs / unlogged cash)
+  if (latestSmsBalanceCheck && accountBalances.has(latestSmsBalanceCheck.accountId)) {
+    const trackedBal = accountBalances.get(latestSmsBalanceCheck.accountId)!.toNumber();
+    const smsBal = Math.round(latestSmsBalanceCheck.reportedBalance * 100) / 100;
+    const diff = Math.round((trackedBal - smsBal) * 100) / 100;
+    if (Math.abs(diff) >= 1) {
+      saveSmsBalanceDriftCookie(c, {
+        owner: userId || 'guest',
+        account_id: latestSmsBalanceCheck.accountId,
+        account_name: accountNames.get(latestSmsBalanceCheck.accountId) || 'Wallet',
+        tracked_balance: Math.round(trackedBal * 100) / 100,
+        sms_balance: smsBal,
+        diff_kes: diff,
+        detected_at: todayIso,
+      });
+    } else {
+      saveSmsBalanceDriftCookie(c, null);
+    }
+  }
+
+  const dupSuffix = skippedDupCount > 0 ? ` • 🛡️ Skipped ${skippedDupCount} duplicate SMS` : '';
   const toastMsg = summaryParts.length > 0
-    ? `⚡ Smart Auto-Logged ${summaryParts.length} item${summaryParts.length === 1 ? '' : 's'}: ${summaryParts.slice(0, 3).join(' • ')}${summaryParts.length > 3 ? ` +${summaryParts.length - 3} more` : ''}`
-    : '⚠️ Could not save entries.';
+    ? `⚡ Smart Auto-Logged ${summaryParts.length} item${summaryParts.length === 1 ? '' : 's'}: ${summaryParts.slice(0, 3).join(' • ')}${summaryParts.length > 3 ? ` +${summaryParts.length - 3} more` : ''}${dupSuffix}`
+    : '⚠️ Could not save entries (verify distinct source & destination wallets for transfers).';
 
   return c.redirect(`${redirectTo}?toast=${encodeURIComponent(toastMsg)}`, 303);
+});
+
+financeRoutes.post('/smart-entry/undo', async (c) => {
+  const { supabase, userId } = await getRequestContext(c);
+  const body = await c.req.parseBody().catch(() => ({} as any));
+  const redirectTo = sanitizeRedirectPath(body['redirect_to'], '/');
+  const batch = getLastSmartBatch(c, userId);
+
+  if (!batch) {
+    return c.redirect(`${redirectTo}?toast=${encodeURIComponent('Nothing recent to undo (or undo window expired).')}`, 303);
+  }
+
+  for (const txId of (batch.tx_ids || [])) {
+    try {
+      await scopeQueryByOwner(supabase.from('transactions').delete().eq('id', txId), userId);
+    } catch {}
+  }
+
+  for (const op of (batch.ops || [])) {
+    try {
+      if (op.type === 'TRANSFER') {
+        if (op.account_id) {
+          const { data: src } = await scopeQueryByOwner(supabase.from('accounts').select('*').eq('id', op.account_id), userId).single();
+          if (src) {
+            await scopeQueryByOwner(
+              supabase.from('accounts').update({ balance: toDecimal(src.balance || 0).plus(op.amount).toNumber() }).eq('id', op.account_id),
+              userId
+            );
+          }
+        }
+        if (op.to_account_id) {
+          const { data: dst } = await scopeQueryByOwner(supabase.from('accounts').select('*').eq('id', op.to_account_id), userId).single();
+          if (dst) {
+            await scopeQueryByOwner(
+              supabase.from('accounts').update({ balance: toDecimal(dst.balance || 0).minus(op.amount).toNumber() }).eq('id', op.to_account_id),
+              userId
+            );
+          }
+        }
+      } else if (op.account_id) {
+        const { data: acc } = await scopeQueryByOwner(supabase.from('accounts').select('*').eq('id', op.account_id), userId).single();
+        if (acc) {
+          const cur = toDecimal(acc.balance || 0);
+          const restored = op.type === 'INCOME' ? cur.minus(op.amount) : cur.plus(op.amount);
+          await scopeQueryByOwner(supabase.from('accounts').update({ balance: restored.toNumber() }).eq('id', op.account_id), userId);
+        }
+      }
+    } catch {}
+  }
+
+  saveLastSmartBatchCookie(c, null);
+  return c.redirect(`${redirectTo}?toast=${encodeURIComponent('↺ Undid last Smart Entry batch & restored wallet balances!')}`, 303);
+});
+
+financeRoutes.post('/accounts/reconcile-sms-balance', async (c) => {
+  const { supabase, userId } = await getRequestContext(c);
+  const body = await c.req.parseBody();
+  const action = sanitizeText(body['action'] || 'sync', 20).toLowerCase();
+  const accountId = sanitizeText(body['account_id'], 80);
+
+  if (action === 'dismiss') {
+    saveSmsBalanceDriftCookie(c, null);
+    return c.redirect('/?toast=Dismissed+SMS+balance+sync+notice', 303);
+  }
+
+  const targetBalance = parseSafeAmount(body['target_balance'], { min: 0 });
+  const logFeeDiff = body['log_fee_diff'] === '1';
+
+  if (!accountId) {
+    saveSmsBalanceDriftCookie(c, null);
+    return c.redirect('/?toast=Account+not+specified+for+SMS+sync', 303);
+  }
+
+  const { data: acc } = await scopeQueryByOwner(supabase.from('accounts').select('*').eq('id', accountId), userId).single();
+  if (!acc) {
+    return c.redirect('/?toast=Account+not+found+or+unauthorized', 303);
+  }
+
+  const tracked = Number(acc.balance || 0);
+  const diff = Math.round((tracked - targetBalance) * 100) / 100;
+
+  if (logFeeDiff && diff > 0) {
+    await supabase.from('transactions').insert({
+      ...(userId ? { user_id: userId } : {}),
+      account_id: accountId,
+      transaction_type: 'EXPENSE',
+      category: 'Utilities & Bills',
+      amount: diff,
+      date: new Date().toISOString().slice(0, 10),
+      description: 'M-Pesa / Bank Transaction Fees (Auto-Reconciled)',
+    });
+  }
+
+  await scopeQueryByOwner(
+    supabase.from('accounts').update({ balance: targetBalance, updated_at: new Date().toISOString() }).eq('id', accountId),
+    userId
+  );
+  saveSmsBalanceDriftCookie(c, null);
+
+  return c.redirect(
+    `/?toast=${encodeURIComponent(`⚖️ ${acc.name} synced to Ksh ${targetBalance.toLocaleString()}${logFeeDiff && diff > 0 ? ` (Ksh ${diff.toLocaleString()} tariff fees logged)` : ''}!`)}`,
+    303
+  );
 });
 
 
@@ -2458,7 +2742,7 @@ function extractAllSmsTransactions(rawText: string): any[] {
 
 financeRoutes.post('/finance/mpesa/parse', async (c) => {
   const body = await c.req.parseBody();
-  const rawText = String(body['raw_sms'] || '');
+  const rawText = sanitizeText(body['raw_sms'], 20000, true);
   const parsed = extractAllSmsTransactions(rawText);
   return c.json({ success: true, count: parsed.length, transactions: parsed });
 });
@@ -2466,9 +2750,9 @@ financeRoutes.post('/finance/mpesa/parse', async (c) => {
 financeRoutes.post('/finance/mpesa/import', async (c) => {
   const { supabase, userId } = await getRequestContext(c);
   const body = await c.req.parseBody();
-  const accountId = String(body['account_id'] || '');
-  const rawText = String(body['raw_sms'] || '');
-  const reviewedJson = String(body['reviewed_transactions'] || '');
+  const accountId = sanitizeText(body['account_id'], 80);
+  const rawText = sanitizeText(body['raw_sms'], 20000, true);
+  const reviewedJson = sanitizeText(body['reviewed_transactions'], 40000, true);
 
   if (!accountId) {
     return c.redirect('/?toast=Please+select+an+account+to+import+into', 303);
@@ -2495,13 +2779,28 @@ financeRoutes.post('/finance/mpesa/import', async (c) => {
   if (!acc) {
     return c.redirect('/?toast=Account+not+found', 303);
   }
+
+  // 🛡️ Duplicate SMS Ref-Code Protection across batch import
+  let uniqueList = parsedList;
+  let skippedDupCount = 0;
+  try {
+    const { data: existingTxs } = await scopeQueryByOwner(supabase.from('transactions').select('id, description'), userId);
+    const dedup = filterDuplicateSmsEntries(
+      parsedList.map(t => ({ ...t, ref_code: t.code || t.ref_code || null })),
+      existingTxs || []
+    );
+    uniqueList = dedup.unique;
+    skippedDupCount = dedup.skippedCount;
+  } catch {}
+
   let currentBalance = toDecimal(acc.balance);
   const bills = getRecurringBills(c);
   let billsUpdated = false;
   const currentMonth = new Date().toISOString().slice(0, 7);
 
   let importedCount = 0;
-  for (const t of parsedList) {
+  let latestSmsBalance: number | null = null;
+  for (const t of uniqueList) {
     const amountKes = Number(t.amount_kes || t.amount || 0);
     if (!amountKes || amountKes <= 0) continue;
 
@@ -2509,6 +2808,9 @@ financeRoutes.post('/finance/mpesa/import', async (c) => {
     const description = t.description || `SMS import #${t.code || ''}`;
     const date = t.date || new Date().toISOString().slice(0, 10);
     const txType = (t.type === 'INCOME') ? 'INCOME' : 'EXPENSE';
+    if (typeof t.balance_kes === 'number' && isFinite(t.balance_kes) && t.balance_kes >= 0) {
+      latestSmsBalance = t.balance_kes;
+    }
     
     const { data: insertedTx, error: txError } = await supabase.from('transactions').insert({
       ...(userId ? { user_id: userId } : {}),
@@ -2558,9 +2860,29 @@ financeRoutes.post('/finance/mpesa/import', async (c) => {
 
   if (acc) {
     await scopeQueryByOwner(supabase.from('accounts').update({ balance: currentBalance.toNumber() }).eq('id', accountId), userId);
+    if (latestSmsBalance !== null) {
+      const tracked = currentBalance.toNumber();
+      const diff = Math.round((tracked - latestSmsBalance) * 100) / 100;
+      if (Math.abs(diff) >= 1) {
+        saveSmsBalanceDriftCookie(c, {
+          owner: userId || 'guest',
+          account_id: accountId,
+          account_name: String(acc.name || 'Wallet'),
+          tracked_balance: Math.round(tracked * 100) / 100,
+          sms_balance: Math.round(latestSmsBalance * 100) / 100,
+          diff_kes: diff,
+          detected_at: new Date().toISOString().slice(0, 10),
+        });
+      } else {
+        saveSmsBalanceDriftCookie(c, null);
+      }
+    }
   }
 
-  return c.redirect(`/?toast=Successfully+imported+${importedCount}+SMS+transactions+into+ledger!`, 303);
+  const importMsg = skippedDupCount > 0
+    ? `Successfully imported ${importedCount} SMS transaction${importedCount === 1 ? '' : 's'}! (🛡️ Skipped ${skippedDupCount} duplicate${skippedDupCount === 1 ? '' : 's'})`
+    : `Successfully imported ${importedCount} SMS transactions into ledger!`;
+  return c.redirect(`/?toast=${encodeURIComponent(importMsg)}`, 303);
 });
 
 // ------------------------------------------------------------------------------

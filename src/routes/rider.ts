@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import { getCookie, setCookie } from 'hono/cookie';
-import { AppEnv, getRequestContext } from '../db/supabase';
+import { AppEnv, getRequestContext, scopeQueryByOwner } from '../db/supabase';
 import {
   toDecimal,
   calculateShiftHours,
@@ -11,6 +11,7 @@ import {
 import { Decimal } from 'decimal.js';
 import { getPaystackConfig, isUserPaywalled, verifyPaystackPayment } from '../utils/paystack';
 import { HoldingPotConfig, normalizeHoldingPotConfig, computeSmartHoldingPot } from '../utils/smartEngine';
+import { buildCookieOptions, parseSafeAmount, parseSafeDate, parseSafeInt, sanitizeText } from '../utils/security';
 
 export const riderRoutes = new Hono<{ Bindings: AppEnv }>();
 
@@ -33,11 +34,10 @@ export function getSavedComplianceDocs(c: any): any[] {
 
 export function saveComplianceDocsCookie(c: any, docs: any[]): void {
   try {
-    setCookie(c, 'finatrack_compliance_docs', encodeURIComponent(JSON.stringify(docs)), {
-      path: '/',
+    setCookie(c, 'finatrack_compliance_docs', encodeURIComponent(JSON.stringify(docs)), buildCookieOptions(c, {
       maxAge: 60 * 60 * 24 * 365,
-      sameSite: 'Lax',
-    });
+      httpOnly: true,
+    }));
   } catch (e) {}
 }
 
@@ -67,11 +67,10 @@ export function getSavedMaintenanceSchedules(c: any): any[] {
 export function saveMaintenanceSchedulesCookie(c: any, list: any[]): void {
   try {
     const trimmed = (list || []).slice(0, 30);
-    setCookie(c, 'finatrack_maint_schedules', encodeURIComponent(JSON.stringify(trimmed)), {
-      path: '/',
+    setCookie(c, 'finatrack_maint_schedules', encodeURIComponent(JSON.stringify(trimmed)), buildCookieOptions(c, {
       maxAge: 60 * 60 * 24 * 365,
-      sameSite: 'Lax',
-    });
+      httpOnly: true,
+    }));
   } catch (e) {}
 }
 
@@ -113,11 +112,10 @@ export function getSavedRiderLogs(c: any): any[] {
 export function saveRiderLogsCookie(c: any, logs: any[]): void {
   try {
     const trimmed = (logs || []).slice(0, 40);
-    setCookie(c, 'finatrack_rider_logs', encodeURIComponent(JSON.stringify(trimmed)), {
-      path: '/',
+    setCookie(c, 'finatrack_rider_logs', encodeURIComponent(JSON.stringify(trimmed)), buildCookieOptions(c, {
       maxAge: 60 * 60 * 24 * 365,
-      sameSite: 'Lax',
-    });
+      httpOnly: true,
+    }));
   } catch (e) {}
 }
 
@@ -312,11 +310,10 @@ export function saveOdometerConfigCookie(
       ...config,
       current_odometer: config.current_odometer ?? config.base_odometer,
     };
-    setCookie(c, 'finatrack_odometer_config', encodeURIComponent(JSON.stringify(normalized)), {
-      path: '/',
+    setCookie(c, 'finatrack_odometer_config', encodeURIComponent(JSON.stringify(normalized)), buildCookieOptions(c, {
       maxAge: 60 * 60 * 24 * 365,
-      sameSite: 'Lax',
-    });
+      httpOnly: false,
+    }));
   } catch (e) {}
 }
 
@@ -433,11 +430,10 @@ export function saveStrictSaverConfigCookie(
   cfg: Partial<StrictSaverConfig>
 ): void {
   try {
-    setCookie(c, 'finatrack_strict_saver', encodeURIComponent(JSON.stringify(cfg)), {
-      path: '/',
+    setCookie(c, 'finatrack_strict_saver', encodeURIComponent(JSON.stringify(cfg)), buildCookieOptions(c, {
       maxAge: 60 * 60 * 24 * 365,
-      sameSite: 'Lax',
-    });
+      httpOnly: true,
+    }));
   } catch (e) {}
 }
 
@@ -457,11 +453,10 @@ export function getWeeklyRestDays(c: any): string[] {
 
 export function saveWeeklyRestDaysCookie(c: any, restDays: string[]): void {
   try {
-    setCookie(c, 'finatrack_rest_days', encodeURIComponent(JSON.stringify(restDays)), {
-      path: '/',
+    setCookie(c, 'finatrack_rest_days', encodeURIComponent(JSON.stringify(restDays)), buildCookieOptions(c, {
       maxAge: 60 * 60 * 24 * 14,
-      sameSite: 'Lax',
-    });
+      httpOnly: true,
+    }));
   } catch (e) {}
 }
 
@@ -530,11 +525,10 @@ export function getPlatformRemittanceConfig(c: any): PlatformRemittanceConfig {
 
 export function savePlatformRemittanceConfigCookie(c: any, cfg: Partial<PlatformRemittanceConfig>): void {
   try {
-    setCookie(c, 'finatrack_platform_remittance', encodeURIComponent(JSON.stringify(cfg)), {
-      path: '/',
+    setCookie(c, 'finatrack_platform_remittance', encodeURIComponent(JSON.stringify(cfg)), buildCookieOptions(c, {
       maxAge: 60 * 60 * 24 * 365,
-      sameSite: 'Lax',
-    });
+      httpOnly: true,
+    }));
   } catch (e) {}
 }
 
@@ -573,11 +567,10 @@ export function getWeeklyBatchPot(c: any): WeeklyBatchPotEntry[] {
 export function saveWeeklyBatchPotCookie(c: any, entries: WeeklyBatchPotEntry[]): void {
   try {
     const trimmed = (entries || []).slice(0, 14);
-    setCookie(c, 'finatrack_batch_pot', encodeURIComponent(JSON.stringify(trimmed)), {
-      path: '/',
+    setCookie(c, 'finatrack_batch_pot', encodeURIComponent(JSON.stringify(trimmed)), buildCookieOptions(c, {
       maxAge: 60 * 60 * 24 * 365,
-      sameSite: 'Lax',
-    });
+      httpOnly: true,
+    }));
   } catch (e) {}
 }
 
@@ -595,11 +588,10 @@ export function getHoldingPotConfig(c: any): HoldingPotConfig {
 export function saveHoldingPotConfigCookie(c: any, cfg: Partial<HoldingPotConfig>): HoldingPotConfig {
   const normalized = normalizeHoldingPotConfig(cfg);
   try {
-    setCookie(c, 'finatrack_holding_pot_cfg', encodeURIComponent(JSON.stringify(normalized)), {
-      path: '/',
+    setCookie(c, 'finatrack_holding_pot_cfg', encodeURIComponent(JSON.stringify(normalized)), buildCookieOptions(c, {
       maxAge: 60 * 60 * 24 * 365,
-      sameSite: 'Lax',
-    });
+      httpOnly: true,
+    }));
   } catch (e) {}
   return normalized;
 }
@@ -629,7 +621,7 @@ export async function syncBatchPotStateToDb(
 
     const oldPotRows = (existingRows || []).filter((r: any) => String(r.category || '').startsWith(HOLDING_POT_DB_PREFIX));
     for (const r of oldPotRows) {
-      await supabase.from('budgets').delete().eq('id', r.id);
+      await scopeQueryByOwner(supabase.from('budgets').delete().eq('id', r.id), userId);
     }
 
     await supabase.from('budgets').insert({
@@ -692,9 +684,7 @@ export async function queueNetAmountToBatchPot(
 
   let rules: any[] = [];
   try {
-    let q = supabase.from('split_rules').select('*').order('percentage', { ascending: false });
-    if (userId) q = q.eq('user_id', userId);
-    const { data } = await q;
+    const { data } = await scopeQueryByOwner(supabase.from('split_rules').select('*'), userId).order('percentage', { ascending: false });
     if (Array.isArray(data) && data.length > 0) rules = data;
   } catch (e) {}
 
@@ -786,29 +776,31 @@ export function classifyShiftWindow(startTime?: string | null, endTime?: string 
 // SHIFT LOGS CRUD
 // ------------------------------------------------------------------------------
 riderRoutes.post('/rider/logs', async (c) => {
-  const { supabase, userId, username, email } = await getRequestContext(c);
+  const { supabase, userId, username, email, isLoggedIn } = await getRequestContext(c);
   const body = await c.req.parseBody();
 
   // ----------------------------------------------------------------------------
   // 💳 PAYSTACK SHIFT GATE (Strictly enforced for dex@gmail.com)
   // ----------------------------------------------------------------------------
   const paystackCfg = getPaystackConfig(c);
-  const userIdentifier = email || getCookie(c, 'finatrack_email') || username || '';
+  const userIdentifier = email || (isLoggedIn ? username : '') || '';
   const isPaywalled = isUserPaywalled(userIdentifier, paystackCfg);
   let paystackToastPrefix = '';
 
   if (isPaywalled) {
-    const paystackRef = String(body['paystack_reference'] || c.req.query('paystack_reference') || '').trim();
+    const paystackRef = sanitizeText(body['paystack_reference'] || c.req.query('paystack_reference'), 120);
 
     if (!paystackRef) {
       return c.redirect(
-        `/rider?toast=${encodeURIComponent(`⚠️ Paystack Shift Gate: dex@gmail.com must complete Ksh ${paystackCfg.shiftFeeKes} payment before recording a shift.`)}&paystack_gate=1`,
+        `/rider?toast=${encodeURIComponent(`⚠️ Paystack Shift Gate: ${paystackCfg.paywallEmail} must complete Ksh ${paystackCfg.shiftFeeKes} payment before recording a shift.`)}&paystack_gate=1`,
         303
       );
     }
 
-    const verifyResult = await verifyPaystackPayment(paystackCfg.secretKey, paystackRef);
-    if (!verifyResult.success || (verifyResult.amountKes && verifyResult.amountKes < paystackCfg.shiftFeeKes)) {
+    const verifyResult = await verifyPaystackPayment(paystackCfg.secretKey, paystackRef, {
+      expectedAmountKes: paystackCfg.shiftFeeKes,
+    });
+    if (!verifyResult.success || !verifyResult.amountKes || verifyResult.amountKes < paystackCfg.shiftFeeKes) {
       return c.redirect(
         `/rider?toast=${encodeURIComponent(`⚠️ Paystack Verification Failed: ${verifyResult.message || 'Payment not completed or amount is less than Ksh ' + paystackCfg.shiftFeeKes}`)}&paystack_gate=1`,
         303
@@ -1051,9 +1043,7 @@ riderRoutes.post('/rider/logs', async (c) => {
     let targetAccId = earningsAccId || expenseAccId || null;
     if (!targetAccId && body['earnings_account_id'] !== 'NONE') {
       try {
-        let accQ = supabase.from('accounts').select('*').order('created_at', { ascending: true });
-        if (userId) accQ = accQ.eq('user_id', userId);
-        const { data: allAccs } = await accQ;
+        const { data: allAccs } = await scopeQueryByOwner(supabase.from('accounts').select('*'), userId).order('created_at', { ascending: true });
         if (allAccs && allAccs.length > 0) {
           const primaryAcc = allAccs.find((a: any) => a.account_type === 'MOBILE' || String(a.name || '').toLowerCase().includes('pesa')) || allAccs[0];
           if (primaryAcc && primaryAcc.id) {
@@ -1166,13 +1156,13 @@ riderRoutes.post('/rider/logs', async (c) => {
       }
     }
 
-    // Update target account balance if specified
+    // Update target account balance if specified (owner-scoped)
     if (targetAccId) {
       const netDelta = totalEarnedKes - totalExpensesKes;
-      const { data: targetAcc } = await supabase.from('accounts').select('*').eq('id', targetAccId).single();
+      const { data: targetAcc } = await scopeQueryByOwner(supabase.from('accounts').select('*').eq('id', targetAccId), userId).single();
       if (targetAcc) {
         const newBalance = toDecimal(targetAcc.balance).plus(netDelta).toNumber();
-        await supabase.from('accounts').update({ balance: newBalance }).eq('id', targetAccId);
+        await scopeQueryByOwner(supabase.from('accounts').update({ balance: newBalance }).eq('id', targetAccId), userId);
         // Keep strict saver config 100% in sync with live Finance Hub balance
         saveStrictSaverConfigCookie(c, {
           ...strictCfg,
@@ -1208,7 +1198,7 @@ riderRoutes.post('/rider/logs', async (c) => {
   let accLabel = strictCfg.savings_account_name || 'Savings Account';
   if (activeTargetAccId) {
     try {
-      const { data: liveAcc } = await supabase.from('accounts').select('name, balance').eq('id', activeTargetAccId).single();
+      const { data: liveAcc } = await scopeQueryByOwner(supabase.from('accounts').select('name, balance').eq('id', activeTargetAccId), userId).single();
       if (liveAcc) {
         liveAccBal = Number(liveAcc.balance || 0);
         if (liveAcc.name) accLabel = liveAcc.name;
@@ -1230,24 +1220,24 @@ riderRoutes.post('/rider/logs', async (c) => {
 });
 
 riderRoutes.post('/rider/logs/delete/:id', async (c) => {
-  const { supabase } = await getRequestContext(c);
+  const { supabase, userId } = await getRequestContext(c);
   const id = c.req.param('id');
   try {
-    const { data: shiftTxs } = await supabase.from('transactions').select('*').eq('rider_log_id', id);
+    const { data: shiftTxs } = await scopeQueryByOwner(supabase.from('transactions').select('*').eq('rider_log_id', id), userId);
     if (shiftTxs && shiftTxs.length > 0) {
       for (const t of shiftTxs) {
         if (t.account_id) {
-          const { data: acc } = await supabase.from('accounts').select('*').eq('id', t.account_id).single();
+          const { data: acc } = await scopeQueryByOwner(supabase.from('accounts').select('*').eq('id', t.account_id), userId).single();
           if (acc) {
             const delta = t.transaction_type === 'INCOME' ? -Number(t.amount || 0) : Number(t.amount || 0);
             const newBal = toDecimal(acc.balance).plus(delta).toNumber();
-            await supabase.from('accounts').update({ balance: newBal }).eq('id', t.account_id);
+            await scopeQueryByOwner(supabase.from('accounts').update({ balance: newBal }).eq('id', t.account_id), userId);
           }
         }
       }
     }
-    await supabase.from('transactions').delete().eq('rider_log_id', id);
-    await supabase.from('rider_logs').delete().eq('id', id);
+    await scopeQueryByOwner(supabase.from('transactions').delete().eq('rider_log_id', id), userId);
+    await scopeQueryByOwner(supabase.from('rider_logs').delete().eq('id', id), userId);
   } catch (e) {}
   const currentSavedLogs = getSavedRiderLogs(c);
   const deletedShift = currentSavedLogs.find((l: any) => String(l.id) === String(id));
@@ -1272,24 +1262,20 @@ riderRoutes.post('/rider/logs/delete/:id', async (c) => {
 riderRoutes.post('/bikes/create', async (c) => {
   const { supabase, userId, username } = await getRequestContext(c);
   const body = await c.req.parseBody();
-  const plate = String(body['plate_number'] || '').trim().toUpperCase();
+  const plate = sanitizeText(body['plate_number'], 30).toUpperCase();
   if (!plate) {
     return c.redirect('/rider?toast=Please+enter+a+valid+number+plate', 303);
   }
 
-  const model = body['model_name'] ? String(body['model_name']).trim() : 'Boda Boda';
-  const owner = body['owner_name'] ? String(body['owner_name']).trim() : (username || 'Dennis');
+  const model = body['model_name'] ? sanitizeText(body['model_name'], 80) : 'Boda Boda';
+  const owner = body['owner_name'] ? sanitizeText(body['owner_name'], 80) : (username || 'Member');
   const rawPower = String(body['power_type'] || 'PETROL').toUpperCase();
   const powerType = (['ELECTRIC', 'HYBRID', 'DIESEL', 'PETROL'].includes(rawPower) ? rawPower : 'PETROL') as 'PETROL' | 'ELECTRIC' | 'HYBRID' | 'DIESEL';
-  const targetKes = parseFloat(String(body['daily_target'] || '1000.0')) || 1000.0;
+  const targetKes = parseSafeAmount(body['daily_target'] ?? 1000, { min: 1, fallback: 1000 });
 
-  // Deactivate existing bikes so the new bike becomes active
+  // Deactivate existing bikes owned by current user so the new bike becomes active
   try {
-    if (userId) {
-      await supabase.from('bikes').update({ is_active: 0 }).eq('user_id', userId);
-    } else {
-      await supabase.from('bikes').update({ is_active: 0 }).neq('id', '00000000-0000-0000-0000-000000000000');
-    }
+    await scopeQueryByOwner(supabase.from('bikes').update({ is_active: 0 }), userId);
   } catch (err) {
     console.warn('Deactivate previous bikes notice:', err);
   }
@@ -1317,7 +1303,7 @@ riderRoutes.post('/bikes/create', async (c) => {
 
   if (error) {
     console.error('Failed to register bike:', error);
-    return c.redirect(`/rider?toast=${encodeURIComponent('Failed to register vehicle: ' + error.message)}`, 303);
+    return c.redirect(`/rider?toast=${encodeURIComponent('Failed to register vehicle.')}`, 303);
   }
 
   const existingStrict = getStrictSaverConfig(c, insertPayload);
@@ -1370,7 +1356,7 @@ riderRoutes.post('/rider/strict-contract', async (c) => {
   let resolvedStartingBalance = startingSavingsBalance;
   if (savingsAccountId) {
     try {
-      const { data: acc } = await supabase.from('accounts').select('name, balance').eq('id', savingsAccountId).single();
+      const { data: acc } = await scopeQueryByOwner(supabase.from('accounts').select('name, balance').eq('id', savingsAccountId), userId).single();
       if (acc) {
         if (acc.name) savingsAccountName = acc.name;
         resolvedStartingBalance = Number(acc.balance || 0);
@@ -1397,7 +1383,7 @@ riderRoutes.post('/rider/strict-contract', async (c) => {
 
   try {
     if (bikeId) {
-      await supabase.from('bikes').update({ daily_target: netFloorKes }).eq('id', bikeId);
+      await scopeQueryByOwner(supabase.from('bikes').update({ daily_target: netFloorKes }).eq('id', bikeId), userId);
     } else if (userId) {
       await supabase.from('bikes').update({ daily_target: netFloorKes }).eq('user_id', userId).eq('is_active', 1);
     }
@@ -1502,10 +1488,10 @@ async function executeSingleChecklistTransfer(params: {
   try {
     // 1. Subtract from Source Holding Account (unless it stays parked inside the exact same account)
     if (sourceAccountId && (!stayParked || (targetId && targetId !== sourceAccountId))) {
-      const { data: srcAcc } = await supabase.from('accounts').select('*').eq('id', sourceAccountId).single();
+      const { data: srcAcc } = await scopeQueryByOwner(supabase.from('accounts').select('*').eq('id', sourceAccountId), userId).single();
       if (srcAcc) {
         const nextBal = Math.max(0, toDecimal(srcAcc.balance || 0).minus(amount).toNumber());
-        await supabase.from('accounts').update({ balance: nextBal }).eq('id', sourceAccountId);
+        await scopeQueryByOwner(supabase.from('accounts').update({ balance: nextBal }).eq('id', sourceAccountId), userId);
       }
       await supabase.from('transactions').insert({
         ...(userId ? { user_id: userId } : {}),
@@ -1542,16 +1528,16 @@ async function executeSingleChecklistTransfer(params: {
       });
     } else if (targetId) {
       if (targetType === 'GOAL') {
-        const { data: g } = await supabase.from('goals').select('*').eq('id', targetId).single();
+        const { data: g } = await scopeQueryByOwner(supabase.from('goals').select('*').eq('id', targetId), userId).single();
         if (g) {
           const newCur = toDecimal(g.current_amount || 0).plus(amount).toNumber();
-          await supabase.from('goals').update({ current_amount: newCur }).eq('id', targetId);
+          await scopeQueryByOwner(supabase.from('goals').update({ current_amount: newCur }).eq('id', targetId), userId);
         }
       } else if (!stayParked || targetId !== sourceAccountId) {
-        const { data: dstAcc } = await supabase.from('accounts').select('*').eq('id', targetId).single();
+        const { data: dstAcc } = await scopeQueryByOwner(supabase.from('accounts').select('*').eq('id', targetId), userId).single();
         if (dstAcc) {
           const newBal = toDecimal(dstAcc.balance || 0).plus(amount).toNumber();
-          await supabase.from('accounts').update({ balance: newBal }).eq('id', targetId);
+          await scopeQueryByOwner(supabase.from('accounts').update({ balance: newBal }).eq('id', targetId), userId);
         }
       }
 
@@ -1637,12 +1623,8 @@ riderRoutes.post('/rider/batch-pot/disburse', async (c) => {
     return c.redirect('/rider?toast=' + encodeURIComponent('Your Weekly Holding Pot is currently empty.') + '#sunday-batch-card', 303);
   }
 
-  let accQuery = supabase.from('accounts').select('*');
-  let rulesQuery = supabase.from('split_rules').select('*').order('percentage', { ascending: false });
-  if (userId) {
-    accQuery = accQuery.eq('user_id', userId);
-    rulesQuery = rulesQuery.eq('user_id', userId);
-  }
+  const accQuery = scopeQueryByOwner(supabase.from('accounts').select('*'), userId);
+  const rulesQuery = scopeQueryByOwner(supabase.from('split_rules').select('*'), userId).order('percentage', { ascending: false });
   const [{ data: accs }, { data: rules }] = await Promise.all([accQuery, rulesQuery]);
   const platRemit = getPlatformRemittanceConfig(c);
   const todayDate = new Date().toISOString().slice(0, 10);
@@ -1734,13 +1716,13 @@ riderRoutes.post('/rider/platform-remittance/remit', async (c) => {
     last_remitted_platform: platform.toUpperCase(),
   });
 
-  // If driver opted to sync to FinanceHub ledger or selected an account
+  // If driver opted to sync to FinanceHub ledger or selected an account (owner-scoped)
   if (syncFinanceLedger && accountId) {
     try {
-      const { data: acc } = await supabase.from('accounts').select('*').eq('id', accountId).single();
+      const { data: acc } = await scopeQueryByOwner(supabase.from('accounts').select('*').eq('id', accountId), userId).single();
       if (acc) {
         const newBal = toDecimal(acc.balance).minus(amount).toNumber();
-        await supabase.from('accounts').update({ balance: newBal }).eq('id', accountId);
+        await scopeQueryByOwner(supabase.from('accounts').update({ balance: newBal }).eq('id', accountId), userId);
       }
       await supabase.from('transactions').insert({
         ...(userId ? { user_id: userId } : {}),
@@ -1790,15 +1772,11 @@ riderRoutes.post('/rider/platform-remittance/update', async (c) => {
 riderRoutes.post('/bikes/activate/:id', async (c) => {
   const { supabase, userId } = await getRequestContext(c);
   const id = c.req.param('id');
-  if (userId) {
-    await supabase.from('bikes').update({ is_active: 0 }).eq('user_id', userId);
-  } else {
-    await supabase.from('bikes').update({ is_active: 0 }).neq('id', id);
-  }
-  const { error } = await supabase.from('bikes').update({ is_active: 1 }).eq('id', id);
+  await scopeQueryByOwner(supabase.from('bikes').update({ is_active: 0 }), userId);
+  const { error } = await scopeQueryByOwner(supabase.from('bikes').update({ is_active: 1 }).eq('id', id), userId);
   if (error) {
     console.error('Failed to activate bike:', error);
-    return c.redirect(`/rider?toast=${encodeURIComponent('Failed to activate vehicle: ' + error.message)}`, 303);
+    return c.redirect(`/rider?toast=${encodeURIComponent('Failed to activate vehicle.')}`, 303);
   }
   return c.redirect('/rider?toast=Active+vehicle+switched', 303);
 });
@@ -1806,20 +1784,16 @@ riderRoutes.post('/bikes/activate/:id', async (c) => {
 riderRoutes.post('/bikes/delete/:id', async (c) => {
   const { supabase, userId } = await getRequestContext(c);
   const id = c.req.param('id');
-  const { error } = await supabase.from('bikes').delete().eq('id', id);
+  const { error } = await scopeQueryByOwner(supabase.from('bikes').delete().eq('id', id), userId);
   if (error) {
     console.error('Failed to delete bike:', error);
-    return c.redirect(`/rider?toast=${encodeURIComponent('Failed to delete vehicle: ' + error.message)}`, 303);
+    return c.redirect(`/rider?toast=${encodeURIComponent('Failed to delete vehicle.')}`, 303);
   }
   
-  // If active bike was deleted, activate any remaining bike
-  let query = supabase.from('bikes').select('*');
-  if (userId) {
-    query = query.eq('user_id', userId);
-  }
-  const { data: remaining } = await query.limit(1);
+  // If active bike was deleted, activate any remaining bike owned by this user
+  const { data: remaining } = await scopeQueryByOwner(supabase.from('bikes').select('*'), userId).limit(1);
   if (remaining && remaining.length > 0) {
-    await supabase.from('bikes').update({ is_active: 1 }).eq('id', remaining[0].id);
+    await scopeQueryByOwner(supabase.from('bikes').update({ is_active: 1 }).eq('id', remaining[0].id), userId);
   }
   return c.redirect('/rider?toast=Vehicle+removed+from+fleet', 303);
 });
@@ -1940,14 +1914,14 @@ riderRoutes.post('/rider/maintenance/log', async (c) => {
   savedMaintList.unshift(fallbackMaint);
   saveMaintenanceSchedulesCookie(c, savedMaintList);
 
-  // Deduct from account & sync to finance ledger automatically
+  // Deduct from account & sync to finance ledger automatically (owner-scoped)
   if (finalTotalCost > 0) {
     if (accountId) {
       try {
-        const { data: acc } = await supabase.from('accounts').select('*').eq('id', accountId).single();
+        const { data: acc } = await scopeQueryByOwner(supabase.from('accounts').select('*').eq('id', accountId), userId).single();
         if (acc) {
           const newBal = toDecimal(acc.balance).minus(finalTotalCost).toNumber();
-          await supabase.from('accounts').update({ balance: newBal }).eq('id', accountId);
+          await scopeQueryByOwner(supabase.from('accounts').update({ balance: newBal }).eq('id', accountId), userId);
         }
       } catch (e) {}
     }
@@ -2006,7 +1980,7 @@ riderRoutes.post('/rider/maintenance/create', async (c) => {
 });
 
 riderRoutes.post('/rider/maintenance/service/:id', async (c) => {
-  const { supabase } = await getRequestContext(c);
+  const { supabase, userId } = await getRequestContext(c);
   const id = c.req.param('id');
   const todayStr = new Date().toISOString().slice(0, 10);
 
@@ -2017,7 +1991,7 @@ riderRoutes.post('/rider/maintenance/service/:id', async (c) => {
     intervalWeeks = Number(targetCookie.interval_weeks) || 3;
   } else {
     try {
-      const { data: existing } = await supabase.from('maintenance_schedules').select('*').eq('id', id).single();
+      const { data: existing } = await scopeQueryByOwner(supabase.from('maintenance_schedules').select('*').eq('id', id), userId).single();
       if (existing && existing.interval_weeks) intervalWeeks = Number(existing.interval_weeks) || 3;
     } catch (e) {}
   }
@@ -2025,10 +1999,10 @@ riderRoutes.post('/rider/maintenance/service/:id', async (c) => {
   const nextDueDate = new Date(Date.now() + intervalWeeks * 7 * 86400000).toISOString().slice(0, 10);
 
   try {
-    await supabase.from('maintenance_schedules').update({
+    await scopeQueryByOwner(supabase.from('maintenance_schedules').update({
       last_service_date: todayStr,
       next_due_date: nextDueDate,
-    }).eq('id', id);
+    }).eq('id', id), userId);
   } catch (e) {}
 
   const updatedCookieList = savedMaintList.map((m: any) =>
@@ -2042,10 +2016,10 @@ riderRoutes.post('/rider/maintenance/service/:id', async (c) => {
 });
 
 riderRoutes.post('/rider/maintenance/delete/:id', async (c) => {
-  const { supabase } = await getRequestContext(c);
+  const { supabase, userId } = await getRequestContext(c);
   const id = c.req.param('id');
   try {
-    await supabase.from('maintenance_schedules').delete().eq('id', id);
+    await scopeQueryByOwner(supabase.from('maintenance_schedules').delete().eq('id', id), userId);
   } catch (e) {}
 
   const savedMaintList = getSavedMaintenanceSchedules(c).filter((m: any) => String(m.id) !== String(id));
@@ -2100,10 +2074,10 @@ riderRoutes.post('/rider/compliance/create', async (c) => {
   if (docCost > 0) {
     try {
       if (accountId) {
-        const { data: acc } = await supabase.from('accounts').select('*').eq('id', accountId).single();
+        const { data: acc } = await scopeQueryByOwner(supabase.from('accounts').select('*').eq('id', accountId), userId).single();
         if (acc) {
           const newBal = toDecimal(acc.balance).minus(docCost).toNumber();
-          await supabase.from('accounts').update({ balance: newBal }).eq('id', accountId);
+          await scopeQueryByOwner(supabase.from('accounts').update({ balance: newBal }).eq('id', accountId), userId);
         }
       }
       await supabase.from('transactions').insert({
@@ -2140,7 +2114,7 @@ riderRoutes.post('/rider/compliance/update/:id', async (c) => {
       notes,
     };
     if (titleInput) updatePayload.title = titleInput;
-    const { data } = await supabase.from('compliance_deadlines').update(updatePayload).eq('id', id).select().single();
+    const { data } = await scopeQueryByOwner(supabase.from('compliance_deadlines').update(updatePayload).eq('id', id), userId).select().single();
     if (data) comp = data;
   } catch (e) {}
 
@@ -2164,10 +2138,10 @@ riderRoutes.post('/rider/compliance/update/:id', async (c) => {
   if (renewalCost > 0) {
     try {
       if (accountId) {
-        const { data: acc } = await supabase.from('accounts').select('*').eq('id', accountId).single();
+        const { data: acc } = await scopeQueryByOwner(supabase.from('accounts').select('*').eq('id', accountId), userId).single();
         if (acc) {
           const newBal = toDecimal(acc.balance).minus(renewalCost).toNumber();
-          await supabase.from('accounts').update({ balance: newBal }).eq('id', accountId);
+          await scopeQueryByOwner(supabase.from('accounts').update({ balance: newBal }).eq('id', accountId), userId);
         }
       }
 
@@ -2187,7 +2161,7 @@ riderRoutes.post('/rider/compliance/update/:id', async (c) => {
 });
 
 riderRoutes.post('/rider/compliance/renew/:id', async (c) => {
-  const { supabase } = await getRequestContext(c);
+  const { supabase, userId } = await getRequestContext(c);
   const id = c.req.param('id');
   const today = new Date();
   const nextYear = new Date(today.getTime() + 365 * 86400000);
@@ -2195,10 +2169,10 @@ riderRoutes.post('/rider/compliance/renew/:id', async (c) => {
   const nextYearStr = nextYear.toISOString().slice(0, 10);
 
   try {
-    await supabase.from('compliance_deadlines').update({
+    await scopeQueryByOwner(supabase.from('compliance_deadlines').update({
       last_renewed_date: todayStr,
       expiry_date: nextYearStr,
-    }).eq('id', id);
+    }).eq('id', id), userId);
   } catch (e) {}
 
   const savedDocs = getSavedComplianceDocs(c).map((d: any) =>
@@ -2210,10 +2184,10 @@ riderRoutes.post('/rider/compliance/renew/:id', async (c) => {
 });
 
 riderRoutes.post('/rider/compliance/delete/:id', async (c) => {
-  const { supabase } = await getRequestContext(c);
+  const { supabase, userId } = await getRequestContext(c);
   const id = c.req.param('id');
   try {
-    await supabase.from('compliance_deadlines').delete().eq('id', id);
+    await scopeQueryByOwner(supabase.from('compliance_deadlines').delete().eq('id', id), userId);
   } catch (e) {}
 
   const savedDocs = getSavedComplianceDocs(c).filter((d: any) => String(d.id) !== String(id));
@@ -2251,7 +2225,8 @@ riderRoutes.post('/rider/financing/create', async (c) => {
   });
 
   if (error) {
-    return c.redirect(`/rider?toast=${encodeURIComponent('Failed to add lease/financing: ' + error.message)}`, 303);
+    console.error('Failed to create financing:', error);
+    return c.redirect(`/rider?toast=${encodeURIComponent('Failed to add lease/financing.')}`, 303);
   }
   return c.redirect('/rider?toast=Owner+remittance+and+lease+tracker+configured', 303);
 });
@@ -2260,31 +2235,31 @@ riderRoutes.post('/rider/financing/pay/:id', async (c) => {
   const { supabase, userId } = await getRequestContext(c);
   const id = c.req.param('id');
   const body = await c.req.parseBody();
-  const payAmt = parseFloat(String(body['amount'] || '0.0')) || 0.0;
-  const payDate = String(body['payment_date'] || new Date().toISOString().slice(0, 10));
-  const accountId = body['account_id'] ? String(body['account_id']).trim() : null;
+  const payAmt = parseSafeAmount(body['amount']);
+  const payDate = parseSafeDate(body['payment_date']);
+  const accountId = body['account_id'] ? sanitizeText(body['account_id'], 80) : null;
 
   if (payAmt <= 0) {
     return c.redirect('/rider?toast=Please+enter+a+valid+payment+amount', 303);
   }
 
-  const { data: fin } = await supabase.from('bike_financings').select('*').eq('id', id).single();
+  const { data: fin } = await scopeQueryByOwner(supabase.from('bike_financings').select('*').eq('id', id), userId).single();
   if (fin) {
     const curPaid = toDecimal(fin.paid_amount || 0);
     const newPaid = curPaid.plus(payAmt).toNumber();
     const isCompleted = newPaid >= Number(fin.total_cost || 0) && Number(fin.total_cost || 0) > 0;
 
-    await supabase.from('bike_financings').update({
+    await scopeQueryByOwner(supabase.from('bike_financings').update({
       paid_amount: newPaid,
       status: isCompleted ? 'COMPLETED' : 'ACTIVE',
-    }).eq('id', id);
+    }).eq('id', id), userId);
 
     // If account linked, deduct balance
     if (accountId) {
-      const { data: acc } = await supabase.from('accounts').select('*').eq('id', accountId).single();
+      const { data: acc } = await scopeQueryByOwner(supabase.from('accounts').select('*').eq('id', accountId), userId).single();
       if (acc) {
         const newBal = toDecimal(acc.balance).minus(payAmt).toNumber();
-        await supabase.from('accounts').update({ balance: newBal }).eq('id', accountId);
+        await scopeQueryByOwner(supabase.from('accounts').update({ balance: newBal }).eq('id', accountId), userId);
       }
     }
 
@@ -2304,11 +2279,12 @@ riderRoutes.post('/rider/financing/pay/:id', async (c) => {
 });
 
 riderRoutes.post('/rider/financing/delete/:id', async (c) => {
-  const { supabase } = await getRequestContext(c);
+  const { supabase, userId } = await getRequestContext(c);
   const id = c.req.param('id');
-  const { error } = await supabase.from('bike_financings').delete().eq('id', id);
+  const { error } = await scopeQueryByOwner(supabase.from('bike_financings').delete().eq('id', id), userId);
   if (error) {
-    return c.redirect(`/rider?toast=${encodeURIComponent('Failed to delete financing: ' + error.message)}`, 303);
+    console.error('Failed to delete financing:', error);
+    return c.redirect(`/rider?toast=${encodeURIComponent('Failed to delete financing record.')}`, 303);
   }
   return c.redirect('/rider?toast=Lease+record+deleted', 303);
 });
@@ -2342,11 +2318,10 @@ export function getRoadsideIncidents(c: any): RoadsideIncidentRecord[] {
 export function saveRoadsideIncidentsCookie(c: any, list: RoadsideIncidentRecord[]): void {
   try {
     const trimmed = (list || []).slice(0, 40);
-    setCookie(c, 'finatrack_roadside_incidents', encodeURIComponent(JSON.stringify(trimmed)), {
-      path: '/',
+    setCookie(c, 'finatrack_roadside_incidents', encodeURIComponent(JSON.stringify(trimmed)), buildCookieOptions(c, {
       maxAge: 60 * 60 * 24 * 365,
-      sameSite: 'Lax',
-    });
+      httpOnly: true,
+    }));
   } catch (e) {}
 }
 
@@ -2355,13 +2330,13 @@ riderRoutes.post('/rider/incidents/create', async (c) => {
   const body = await c.req.parseBody();
 
   const incident_type = (String(body['incident_type'] || 'PUNCTURE_TIRE').toUpperCase() as RoadsideIncidentRecord['incident_type']);
-  const title = String(body['title'] || 'Roadside Incident / Repair').trim();
-  const amount = Math.max(0, parseFloat(String(body['amount'] || '0')) || 0);
-  const date = String(body['date'] || new Date().toISOString().slice(0, 10));
-  const location = String(body['location'] || '').trim();
-  const bike_plate = String(body['bike_plate'] || '').trim();
-  const account_id = String(body['account_id'] || '').trim();
-  const notes = String(body['notes'] || '').trim();
+  const title = sanitizeText(body['title'] || 'Roadside Incident / Repair', 120);
+  const amount = parseSafeAmount(body['amount']);
+  const date = parseSafeDate(body['date']);
+  const location = sanitizeText(body['location'], 120);
+  const bike_plate = sanitizeText(body['bike_plate'], 30);
+  const account_id = sanitizeText(body['account_id'], 80);
+  const notes = sanitizeText(body['notes'], 300);
 
   if (!title || amount <= 0) {
     return c.redirect('/rider?toast=Please+enter+incident+description+and+valid+amount#roadside-incidents-card', 303);
@@ -2382,13 +2357,13 @@ riderRoutes.post('/rider/incidents/create', async (c) => {
   const current = getRoadsideIncidents(c);
   saveRoadsideIncidentsCookie(c, [newRecord, ...current]);
 
-  // Optional Account Deduction & Ledger Sync
+  // Optional Account Deduction & Ledger Sync (owner-scoped)
   if (account_id && amount > 0) {
     try {
-      const { data: acc } = await supabase.from('accounts').select('*').eq('id', account_id).single();
+      const { data: acc } = await scopeQueryByOwner(supabase.from('accounts').select('*').eq('id', account_id), userId).single();
       if (acc) {
         const newBal = toDecimal(acc.balance).minus(amount).toNumber();
-        await supabase.from('accounts').update({ balance: newBal }).eq('id', account_id);
+        await scopeQueryByOwner(supabase.from('accounts').update({ balance: newBal }).eq('id', account_id), userId);
       }
       await supabase.from('transactions').insert({
         ...(userId ? { user_id: userId } : {}),

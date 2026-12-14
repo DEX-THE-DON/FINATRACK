@@ -215,17 +215,29 @@ CREATE TABLE IF NOT EXISTS allocation_rules (
 -- ==============================================================================
 
 ALTER TABLE accounts ENABLE ROW LEVEL SECURITY;
+ALTER TABLE accounts FORCE ROW LEVEL SECURITY;
 ALTER TABLE transactions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE transactions FORCE ROW LEVEL SECURITY;
 ALTER TABLE goals ENABLE ROW LEVEL SECURITY;
+ALTER TABLE goals FORCE ROW LEVEL SECURITY;
 ALTER TABLE budgets ENABLE ROW LEVEL SECURITY;
+ALTER TABLE budgets FORCE ROW LEVEL SECURITY;
 ALTER TABLE debts ENABLE ROW LEVEL SECURITY;
+ALTER TABLE debts FORCE ROW LEVEL SECURITY;
 ALTER TABLE bills ENABLE ROW LEVEL SECURITY;
+ALTER TABLE bills FORCE ROW LEVEL SECURITY;
 ALTER TABLE bikes ENABLE ROW LEVEL SECURITY;
+ALTER TABLE bikes FORCE ROW LEVEL SECURITY;
 ALTER TABLE rider_logs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE rider_logs FORCE ROW LEVEL SECURITY;
 ALTER TABLE maintenance_schedules ENABLE ROW LEVEL SECURITY;
+ALTER TABLE maintenance_schedules FORCE ROW LEVEL SECURITY;
 ALTER TABLE compliance_deadlines ENABLE ROW LEVEL SECURITY;
+ALTER TABLE compliance_deadlines FORCE ROW LEVEL SECURITY;
 ALTER TABLE bike_financings ENABLE ROW LEVEL SECURITY;
+ALTER TABLE bike_financings FORCE ROW LEVEL SECURITY;
 ALTER TABLE allocation_rules ENABLE ROW LEVEL SECURITY;
+ALTER TABLE allocation_rules FORCE ROW LEVEL SECURITY;
 
 -- Helper macro for RLS policies
 DO $$
@@ -247,6 +259,37 @@ BEGIN
                 WITH CHECK (auth.uid() = user_id);
         ', tbl, tbl);
     END LOOP;
+END $$;
+
+-- ==============================================================================
+-- FINANCIAL INTEGRITY & DOMAIN CHECK CONSTRAINTS (IDEMPOTENT)
+-- ==============================================================================
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_transactions_amount_nonneg') THEN
+        ALTER TABLE transactions ADD CONSTRAINT chk_transactions_amount_nonneg CHECK (amount >= 0);
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_goals_amounts_nonneg') THEN
+        ALTER TABLE goals ADD CONSTRAINT chk_goals_amounts_nonneg CHECK (target_amount >= 0 AND current_amount >= 0);
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_budgets_limit_nonneg') THEN
+        ALTER TABLE budgets ADD CONSTRAINT chk_budgets_limit_nonneg CHECK (limit_amount >= 0);
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_debts_amounts_nonneg') THEN
+        ALTER TABLE debts ADD CONSTRAINT chk_debts_amounts_nonneg CHECK (total_amount >= 0 AND paid_amount >= 0);
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_bills_amount_due_day') THEN
+        ALTER TABLE bills ADD CONSTRAINT chk_bills_amount_due_day CHECK (amount >= 0 AND due_day BETWEEN 1 AND 31);
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_rider_logs_earned_nonneg') THEN
+        ALTER TABLE rider_logs ADD CONSTRAINT chk_rider_logs_earned_nonneg CHECK (total_earned >= 0 AND fuel_cost >= 0 AND food_spent >= 0 AND airtime_spent >= 0 AND maintenance_cost >= 0 AND misc_expenses >= 0);
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_bike_financings_nonneg') THEN
+        ALTER TABLE bike_financings ADD CONSTRAINT chk_bike_financings_nonneg CHECK (daily_amount >= 0 AND total_cost >= 0 AND paid_amount >= 0);
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_allocation_rules_pct') THEN
+        ALTER TABLE allocation_rules ADD CONSTRAINT chk_allocation_rules_pct CHECK (percentage >= 0 AND percentage <= 100);
+    END IF;
 END $$;
 
 -- ==============================================================================

@@ -9,6 +9,8 @@ export function renderFinanceDashboard(data: any): string {
     notifications = [],
     smart_intelligence = null,
     smart_holding_pot = null,
+    last_smart_batch = null,
+    sms_balance_drift = null,
     goals = [],
     budgets = [],
     income_targets = {
@@ -2933,9 +2935,17 @@ export function renderFinanceDashboard(data: any): string {
     
     <!-- Top Banner Toast -->
     ${toast ? `
-    <div id="toast-banner" class="bg-emerald-600 text-white px-4 py-2.5 text-center text-sm font-semibold shadow-md flex items-center justify-center gap-2">
+    <div id="toast-banner" class="bg-emerald-600 text-white px-4 py-2.5 text-center text-sm font-semibold shadow-md flex flex-wrap items-center justify-center gap-2">
         <span>✅ ${escapeHtml(toast)}</span>
-        <button onclick="document.getElementById('toast-banner').remove()" class="ml-4 text-emerald-200 hover:text-white">✕</button>
+        ${last_smart_batch && String(toast).includes('Smart Auto-Logged') ? `
+        <form action="/smart-entry/undo" method="POST" class="inline">
+            <input type="hidden" name="redirect_to" value="/">
+            <button type="submit" class="px-2.5 py-0.5 rounded-lg bg-slate-950/30 hover:bg-slate-950/50 border border-white/40 text-white text-xs font-black transition active:scale-95">
+                ↺ Undo
+            </button>
+        </form>
+        ` : ''}
+        <button onclick="document.getElementById('toast-banner').remove()" class="ml-2 text-emerald-200 hover:text-white">✕</button>
     </div>` : ''}
 
     <!-- Main Navigation Header -->
@@ -3140,7 +3150,8 @@ export function renderFinanceDashboard(data: any): string {
                     type="text"
                     name="smart_input"
                     autocomplete="off"
-                    placeholder='Try: "fuel 500", "uber 2.5k, lunch 150, airtime 50", "kplc 1000", or paste M-Pesa SMS...'
+                    oninput="previewSmartCommand(this.value)"
+                    placeholder='Try: "fuel 500", "uber 2.5k, lunch 150", "transfer 3k mpesa to ziidi", or paste M-Pesa SMS...'
                     class="flex-1 px-3.5 py-2.5 bg-slate-950/90 border border-indigo-600/70 focus:border-cyan-400 focus:ring-2 focus:ring-cyan-400/40 rounded-xl text-xs sm:text-sm font-semibold text-white placeholder-slate-400 outline-none"
                     required
                 >
@@ -3148,6 +3159,9 @@ export function renderFinanceDashboard(data: any): string {
                     <span>⚡ Auto-Log</span>
                 </button>
             </form>
+
+            <!-- Live As-You-Type Parsed Preview Pills (XSS-Safe via textContent) -->
+            <div id="smart-command-preview" class="hidden flex flex-wrap items-center gap-1.5 text-[11px]"></div>
 
             <!-- Color-Coded 1-Tap Quick-Fill Chips -->
             <div class="flex flex-wrap items-center gap-1.5 text-[10px]">
@@ -3159,12 +3173,164 @@ export function renderFinanceDashboard(data: any): string {
                   { label: '🔵 - EV Swap 300', val: 'ev swap 300', cls: 'bg-cyan-950/70 hover:bg-cyan-900/80 border-cyan-500/50 text-cyan-300' },
                   { label: '🔴 - Lunch 150', val: 'lunch 150', cls: 'bg-rose-950/70 hover:bg-rose-900/80 border-rose-500/50 text-rose-300' },
                   { label: '🔴 - Airtime 50', val: 'airtime 50', cls: 'bg-rose-950/70 hover:bg-rose-900/80 border-rose-500/50 text-rose-300' },
+                  { label: '🔄 Save 1k → Ziidi', val: 'save 1k to ziidi', cls: 'bg-indigo-950/70 hover:bg-indigo-900/80 border-indigo-400/50 text-indigo-300' },
                 ].map(chip => `
-                <button type="button" onclick="(function(){var el=document.getElementById('smart-command-input');if(el){el.value=el.value?el.value+', ${chip.val}':'${chip.val}';el.focus();}})()" class="px-2.5 py-1 rounded-lg border ${chip.cls} font-extrabold transition active:scale-95">
+                <button type="button" onclick="(function(){var el=document.getElementById('smart-command-input');if(el){el.value=el.value?el.value+', ${chip.val}':'${chip.val}';el.focus();if(window.previewSmartCommand)window.previewSmartCommand(el.value);}})()" class="px-2.5 py-1 rounded-lg border ${chip.cls} font-extrabold transition active:scale-95">
                     ${chip.label}
                 </button>
                 `).join('')}
             </div>
+
+            <script>
+            window.SMART_ACCOUNTS_PREVIEW = ${safeJsonForScript((accounts || []).map((a: any) => ({ id: a.id, name: a.name, type: a.account_type })))};
+            function previewSmartCommand(raw) {
+                var box = document.getElementById('smart-command-preview');
+                if (!box) return;
+                while (box.firstChild) box.removeChild(box.firstChild);
+                var input = String(raw || '').trim();
+                if (!input) {
+                    box.classList.add('hidden');
+                    return;
+                }
+
+                var chips = [];
+                if (/\\bConfirmed\\b/i.test(input) && /\\b(Ksh|KES)\\s*[\\d,]+/i.test(input)) {
+                    var mMatch = input.match(/(?:Ksh|KES)\\s*([0-9,]+(?:\\.[0-9]{1,2})?)/i);
+                    var mAmt = mMatch ? parseFloat(mMatch[1].replace(/,/g, '')) : 0;
+                    var isIn = /received|deposited|credited/i.test(input);
+                    if (mAmt > 0) {
+                        chips.push({
+                            tone: isIn ? 'bg-emerald-500/20 text-emerald-200 border-emerald-400/50' : 'bg-rose-500/20 text-rose-200 border-rose-400/50',
+                            text: (isIn ? '🟢 +Ksh ' : '🔴 -Ksh ') + mAmt.toLocaleString() + ' · SMS Auto-Import (Ref-Code Guarded)'
+                        });
+                    }
+                } else {
+                    var segs = input.split(/[\\n;]+|,(?=\\s*[+\\-a-zA-Z])/);
+                    for (var i = 0; i < segs.length; i++) {
+                        var seg = (segs[i] || '').trim();
+                        if (!seg) continue;
+                        var amtM = seg.match(/(?:^|[\\s(])([+\\-])?\\s*(?:ksh\\.?|kes\\.?)?\\s*(\\d{1,3}(?:,\\d{3})+|\\d+(?:\\.\\d+)?)\\s*(k)?\\b/i);
+                        if (!amtM) continue;
+                        var val = Math.round(parseFloat(amtM[2].replace(/,/g, '')) * (amtM[3] ? 1000 : 1) * 100) / 100;
+                        if (!isFinite(val) || val <= 0) continue;
+
+                        var isTransfer = (/\\b(transfer|move|send)\\b.*\\bto\\b/i.test(seg)) ||
+                            (/\\b(withdraw|pull)\\b/i.test(seg) && /\\b(from|ziidi|britam|mmf|lock|sacco|saving)\\b/i.test(seg)) ||
+                            (/\\b(save|park|deposit|top\\s*up)\\b/i.test(seg) && /\\b(to|ziidi|britam|mmf|lock|sacco|saving)\\b/i.test(seg));
+
+                        if (isTransfer) {
+                            chips.push({
+                                tone: 'bg-indigo-500/20 text-indigo-200 border-indigo-400/50',
+                                text: '🔄 Ksh ' + val.toLocaleString() + ' · Internal Transfer'
+                            });
+                            continue;
+                        }
+
+                        var sign = amtM[1] || '';
+                        var isInc = sign === '+' || /\\b(uber|bolt|glovo|little|salary|sale|sales|received|income|earned|tip|boda|delivery|gig)\\b/i.test(seg);
+                        var isFuel = /\\b(fuel|petrol|rubis|total|shell|ola|kobil|ev|swap|battery|spiro)\\b/i.test(seg);
+                        var cat = isInc ? 'Income' : (isFuel ? 'Fuel / EV' : (/\\b(lunch|dinner|food|grocer|naivas|chai|milk|bread)\\b/i.test(seg) ? 'Food & Groceries' : (/\\b(kplc|token|wifi|zuku|airtime|water|bill)\\b/i.test(seg) ? 'Utilities & Bills' : 'Expense')));
+                        chips.push({
+                            tone: isInc ? 'bg-emerald-500/20 text-emerald-200 border-emerald-400/50' : (isFuel ? 'bg-amber-500/20 text-amber-200 border-amber-400/50' : 'bg-rose-500/20 text-rose-200 border-rose-400/50'),
+                            text: (isInc ? '🟢 +Ksh ' : (isFuel ? '🟡 -Ksh ' : '🔴 -Ksh ')) + val.toLocaleString() + ' · ' + cat
+                        });
+                    }
+                }
+
+                if (chips.length === 0) {
+                    box.classList.add('hidden');
+                    return;
+                }
+
+                var lbl = document.createElement('span');
+                lbl.className = 'text-[10px] font-bold uppercase tracking-wider text-cyan-300';
+                lbl.textContent = 'Preview:';
+                box.appendChild(lbl);
+
+                for (var c = 0; c < chips.length; c++) {
+                    var pill = document.createElement('span');
+                    pill.className = 'px-2.5 py-0.5 rounded-full border font-extrabold ' + chips[c].tone;
+                    pill.textContent = chips[c].text;
+                    box.appendChild(pill);
+                }
+                box.classList.remove('hidden');
+            }
+            window.previewSmartCommand = previewSmartCommand;
+            </script>
+
+            <!-- ⚖️ SMS Wallet Balance Reconciliation Drift Banner -->
+            ${sms_balance_drift ? `
+            <div class="p-3 rounded-2xl border border-amber-400/60 bg-amber-950/45 flex flex-col lg:flex-row justify-between items-start lg:items-center gap-2.5 text-xs">
+                <div class="space-y-0.5">
+                    <div class="flex items-center gap-2 flex-wrap">
+                        <span class="font-black text-amber-200">⚖️ SMS Balance Drift on ${escapeHtml(sms_balance_drift.account_name)}</span>
+                        <span class="text-[10px] px-2 py-0.5 rounded-full bg-amber-500/25 text-amber-200 border border-amber-400/50 font-black">
+                            Diff: ${sms_balance_drift.diff_kes >= 0 ? `+Ksh ${Number(sms_balance_drift.diff_kes).toLocaleString()}` : `-Ksh ${Math.abs(Number(sms_balance_drift.diff_kes)).toLocaleString()}`}
+                        </span>
+                    </div>
+                    <p class="text-[11px] text-amber-100/90">
+                        Tracked: <strong>${formatKes(sms_balance_drift.tracked_balance)}</strong> • SMS Says: <strong class="text-cyan-300">${formatKes(sms_balance_drift.sms_balance)}</strong> (often M-Pesa transaction tariffs or unlogged cash)
+                    </p>
+                </div>
+                <div class="flex flex-wrap items-center gap-1.5 shrink-0">
+                    ${Number(sms_balance_drift.diff_kes) > 0 ? `
+                    <form action="/accounts/reconcile-sms-balance" method="POST" class="inline">
+                        <input type="hidden" name="action" value="sync">
+                        <input type="hidden" name="account_id" value="${escapeHtml(sms_balance_drift.account_id)}">
+                        <input type="hidden" name="target_balance" value="${Number(sms_balance_drift.sms_balance)}">
+                        <input type="hidden" name="log_fee_diff" value="1">
+                        <button type="submit" class="px-2.5 py-1 bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-lg text-[11px] font-black transition active:scale-95">
+                            ⚖️ Sync + Log Fee
+                        </button>
+                    </form>
+                    ` : ''}
+                    <form action="/accounts/reconcile-sms-balance" method="POST" class="inline">
+                        <input type="hidden" name="action" value="sync">
+                        <input type="hidden" name="account_id" value="${escapeHtml(sms_balance_drift.account_id)}">
+                        <input type="hidden" name="target_balance" value="${Number(sms_balance_drift.sms_balance)}">
+                        <input type="hidden" name="log_fee_diff" value="0">
+                        <button type="submit" class="px-2.5 py-1 bg-cyan-600 hover:bg-cyan-500 text-white rounded-lg text-[11px] font-black transition active:scale-95">
+                            ⚖️ Align Only
+                        </button>
+                    </form>
+                    <form action="/accounts/reconcile-sms-balance" method="POST" class="inline">
+                        <input type="hidden" name="action" value="dismiss">
+                        <button type="submit" class="px-2 py-1 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg text-[11px] font-bold transition">
+                            ✕ Dismiss
+                        </button>
+                    </form>
+                </div>
+            </div>
+            ` : ''}
+
+            <!-- 🔁 Auto-Discovered Unlisted Recurring Bills 1-Tap Tracker -->
+            ${smart_intelligence && Array.isArray(smart_intelligence.discoveredRecurringBills) && smart_intelligence.discoveredRecurringBills.length > 0 ? `
+            <div class="p-3 rounded-2xl border border-indigo-500/40 bg-indigo-950/35 space-y-2 text-xs">
+                <div class="flex items-center justify-between gap-2">
+                    <span class="font-black text-indigo-200 flex items-center gap-1.5">
+                        <span>🔁</span>
+                        <span>Unlisted Recurring Bills Detected Automatically</span>
+                    </span>
+                    <span class="text-[10px] text-indigo-300 font-bold">Repeated across 2+ months</span>
+                </div>
+                <div class="flex flex-wrap gap-2">
+                    ${smart_intelligence.discoveredRecurringBills.map((dbill: any) => `
+                    <form action="/finance/bills/create" method="POST" class="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-slate-900/90 border border-indigo-700/60">
+                        <input type="hidden" name="name" value="${escapeHtml(dbill.name)}">
+                        <input type="hidden" name="category" value="${escapeHtml(dbill.category)}">
+                        <input type="hidden" name="icon" value="${escapeHtml(dbill.icon)}">
+                        <input type="hidden" name="amount" value="${Number(dbill.avgAmount)}">
+                        <input type="hidden" name="due_day" value="${Number(dbill.dueDay)}">
+                        <span class="text-[11px] text-white font-bold">${escapeHtml(dbill.icon)} ${escapeHtml(dbill.name)}</span>
+                        <span class="text-[10px] text-cyan-300 font-extrabold">~${formatKes(dbill.avgAmount)}/mo (${escapeHtml(dbill.category)})</span>
+                        <button type="submit" class="px-2 py-0.5 bg-indigo-600 hover:bg-indigo-500 text-white text-[10px] font-black rounded-lg transition active:scale-95">
+                            ➕ Track Bill
+                        </button>
+                    </form>
+                    `).join('')}
+                </div>
+            </div>
+            ` : ''}
 
             <!-- Live Autopilot Insights Grid -->
             ${smart_intelligence && Array.isArray(smart_intelligence.insights) && smart_intelligence.insights.length > 0 ? `

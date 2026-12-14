@@ -1,5 +1,6 @@
 import { SalariedConfig, SalariedLoanRecord, calculateDaysUntilPayday, calculateKenyanPayslip } from '../routes/salaried';
 import { calculateDebtDeadline } from '../utils/math';
+import { escapeHtml } from '../utils/security';
 
 export function renderSalariedDashboard(data: {
   username?: string;
@@ -15,7 +16,7 @@ export function renderSalariedDashboard(data: {
   salaried_loans?: SalariedLoanRecord[];
 }): string {
   const {
-    username = 'Dennis',
+    username = 'Member',
     is_logged_in = false,
     salaried_config,
     total_balance = 0.0,
@@ -187,7 +188,7 @@ export function renderSalariedDashboard(data: {
                 ${is_logged_in ? `
                 <div class="flex items-center space-x-1.5 bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-800/80 px-2.5 py-1.5 rounded-xl shadow-xs">
                     <span class="text-xs">👤</span>
-                    <span class="text-xs font-bold text-indigo-800 dark:text-indigo-300 max-w-[90px] truncate hidden sm:inline">${username}</span>
+                    <span class="text-xs font-bold text-indigo-800 dark:text-indigo-300 max-w-[90px] truncate hidden sm:inline">${escapeHtml(username)}</span>
                     <form action="/auth/logout" method="POST" class="inline m-0 p-0">
                         <input type="hidden" name="redirect_to" value="/salaried">
                         <button type="submit" title="Logout" class="text-[11px] text-rose-500 dark:text-rose-400 font-bold hover:underline ml-0.5">✕</button>
@@ -215,7 +216,7 @@ export function renderSalariedDashboard(data: {
         <div class="p-3 bg-indigo-600 text-white rounded-xl font-bold text-xs shadow-lg flex items-center justify-between">
             <div class="flex items-center space-x-2">
                 <span>🔔</span>
-                <span>${decodeURIComponent(toast)}</span>
+                <span>${escapeHtml(toast)}</span>
             </div>
             <button onclick="document.getElementById('toast-bar').remove()" class="text-white hover:text-gray-200">✕</button>
         </div>
@@ -239,7 +240,7 @@ export function renderSalariedDashboard(data: {
                 <div class="space-y-1">
                     <div class="flex items-center gap-2 flex-wrap">
                         <span class="px-2.5 py-0.5 bg-indigo-500 text-white font-black text-[10px] sm:text-[11px] rounded-full uppercase tracking-wider">💼 Salaried &amp; Professional OS</span>
-                        <span class="text-xs text-indigo-300 font-bold">${salaried_config.employer_name} • Payday: ${salaried_config.payday_day}th</span>
+                        <span class="text-xs text-indigo-300 font-bold">${escapeHtml(salaried_config.employer_name)} • Payday: ${salaried_config.payday_day}th</span>
                     </div>
                     <h1 class="text-xl sm:text-3xl font-black text-white leading-tight">Monthly Payday &amp; Salary Runway Command</h1>
                     <p class="text-xs text-indigo-200/80">Automate your Payday Ritual: Pay yourself first before lifestyle expenses and avoid the mid-month cash crash.</p>
@@ -319,7 +320,7 @@ export function renderSalariedDashboard(data: {
                                 </label>
                                 <select name="source_account_id" class="w-full p-2.5 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl font-bold text-xs text-gray-900 dark:text-white">
                                     <option value="">-- Direct External Salary Deposit --</option>
-                                    ${accounts.map((a: any) => `<option value="${a.id}">${a.name} (#${a.account_number || a.account_type})</option>`).join('')}
+                                    ${accounts.map((a: any) => `<option value="${escapeHtml(a.id)}">${escapeHtml(a.name)} (#${escapeHtml(a.account_number || a.account_type)})</option>`).join('')}
                                 </select>
                                 <span class="text-[10px] text-gray-400">Account salary enters before distribution</span>
                             </div>
@@ -724,7 +725,7 @@ export function renderSalariedDashboard(data: {
                         <div id="salaried_loan_acc_wrap" class="hidden sm:w-64">
                             <select name="account_id" class="w-full p-2 bg-gray-50 dark:bg-gray-800 border border-gray-300 dark:border-gray-700 rounded-lg font-bold text-xs text-gray-900 dark:text-white">
                                 <option value="">-- Select Account --</option>
-                                ${accounts.map((a: any) => `<option value="${a.id}">${a.name} (${formatKes(a.balance)})</option>`).join('')}
+                                ${accounts.map((a: any) => `<option value="${escapeHtml(a.id)}">${escapeHtml(a.name)} (${formatKes(a.balance)})</option>`).join('')}
                             </select>
                         </div>
                     </div>
@@ -806,11 +807,11 @@ export function renderSalariedDashboard(data: {
                                   </span>
                                   ${loan.loan_category ? `
                                   <span class="px-2 py-0.5 rounded-md text-[10px] font-bold bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-300">
-                                      ${loan.loan_category}
+                                      ${escapeHtml(loan.loan_category)}
                                   </span>` : ''}
                               </div>
-                              <h4 class="text-sm font-black text-gray-900 dark:text-white pt-0.5">${loan.person_name}</h4>
-                              ${loan.description ? `<p class="text-[11px] text-gray-500 dark:text-gray-400">${loan.description}</p>` : ''}
+                              <h4 class="text-sm font-black text-gray-900 dark:text-white pt-0.5">${escapeHtml(loan.person_name)}</h4>
+                              ${loan.description ? `<p class="text-[11px] text-gray-500 dark:text-gray-400">${escapeHtml(loan.description)}</p>` : ''}
                           </div>
 
                           <span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold border ${badgeColors}">
@@ -840,7 +841,7 @@ export function renderSalariedDashboard(data: {
                       </div>
 
                       <div class="flex items-center justify-between text-[11px] text-gray-500 dark:text-gray-400">
-                          <span>Issued: <strong>${loan.issued_at}</strong> • Due: <strong>${loan.due_at}</strong></span>
+                          <span>Issued: <strong>${escapeHtml(loan.issued_at)}</strong> • Due: <strong>${escapeHtml(loan.due_at)}</strong></span>
                           ${Number(loan.monthly_installment) > 0 ? `<span class="font-bold text-indigo-600 dark:text-indigo-400">Checkoff: ${formatKes(loan.monthly_installment || 0)}/mo</span>` : ''}
                       </div>
 
@@ -855,12 +856,12 @@ export function renderSalariedDashboard(data: {
                           `}
 
                           <div class="flex items-center gap-1.5">
-                              <form action="/salaried/loans/toggle-status/${loan.id}" method="POST" class="inline">
+                              <form action="/salaried/loans/toggle-status/${encodeURIComponent(String(loan.id))}" method="POST" class="inline">
                                   <button type="submit" class="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 text-gray-700 dark:text-gray-300 transition">
                                       ${isPaid ? '↺ Reopen' : '✓ Mark Paid'}
                                   </button>
                               </form>
-                              <form action="/salaried/loans/delete/${loan.id}" method="POST" class="inline">
+                              <form action="/salaried/loans/delete/${encodeURIComponent(String(loan.id))}" method="POST" class="inline">
                                   <button type="submit" class="px-2 py-1 rounded-lg text-[11px] font-bold text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/50 transition" title="Delete record">
                                       🗑️
                                   </button>
@@ -870,7 +871,7 @@ export function renderSalariedDashboard(data: {
 
                       <!-- Inline Repayment / Collection Drawer -->
                       <div id="sal-repay-drawer-${safeDomId}" class="hidden pt-3 border-t border-dashed border-gray-200 dark:border-gray-700">
-                          <form action="/salaried/loans/repay/${loan.id}" method="POST" class="space-y-2.5 text-xs">
+                          <form action="/salaried/loans/repay/${encodeURIComponent(String(loan.id))}" method="POST" class="space-y-2.5 text-xs">
                               <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
                                   <div>
                                       <label class="block text-[10px] font-bold text-gray-500 mb-0.5">${isBorrowed ? 'Repayment Amount (Ksh)' : 'Amount Collected (Ksh)'}</label>
@@ -880,7 +881,7 @@ export function renderSalariedDashboard(data: {
                                       <label class="block text-[10px] font-bold text-gray-500 mb-0.5">${isBorrowed ? 'Deduct From Account (Optional)' : 'Deposit Into Account (Optional)'}</label>
                                       <select name="account_id" class="w-full p-2 bg-gray-50 dark:bg-gray-800 border border-gray-300 dark:border-gray-700 rounded-lg font-bold text-gray-900 dark:text-white">
                                           <option value="">-- Do Not Sync Account --</option>
-                                          ${accounts.map((a: any) => `<option value="${a.id}">${a.name} (${formatKes(a.balance)})</option>`).join('')}
+                                          ${accounts.map((a: any) => `<option value="${escapeHtml(a.id)}">${escapeHtml(a.name)} (${formatKes(a.balance)})</option>`).join('')}
                                       </select>
                                   </div>
                               </div>
@@ -908,7 +909,7 @@ export function renderSalariedDashboard(data: {
             <form action="/salaried/config" method="POST" class="space-y-3 text-xs">
                 <div>
                     <label class="block text-gray-600 dark:text-gray-400 mb-1 font-bold">Employer / Company Name</label>
-                    <input type="text" name="employer_name" value="${salaried_config.employer_name}" class="w-full p-2 bg-gray-50 dark:bg-gray-800 border border-gray-300 dark:border-gray-700 rounded-xl font-bold text-gray-900 dark:text-white" required>
+                    <input type="text" name="employer_name" value="${escapeHtml(salaried_config.employer_name)}" class="w-full p-2 bg-gray-50 dark:bg-gray-800 border border-gray-300 dark:border-gray-700 rounded-xl font-bold text-gray-900 dark:text-white" required>
                 </div>
                 <div>
                     <label class="block text-gray-600 dark:text-gray-400 mb-1 font-bold">Monthly Net Salary (<span class="curr-symbol-label">Ksh</span>)</label>

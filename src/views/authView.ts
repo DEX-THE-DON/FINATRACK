@@ -1,3 +1,5 @@
+import { escapeHtml } from '../utils/security';
+
 export function renderAuthView(data: { mode?: 'login' | 'signup'; toast?: string; has_quick_pin?: boolean } = {}): string {
   const { mode = 'signup', toast = '', has_quick_pin = false } = data;
   const isLogin = mode === 'login';
@@ -260,7 +262,7 @@ export function renderAuthView(data: { mode?: 'login' | 'signup'; toast?: string
             <!-- Optional Toast Banner -->
             ${toast ? `
             <div class="bg-emerald-600 text-white text-xs font-bold px-4 py-2.5 text-center flex items-center justify-center gap-2 border-b border-emerald-500/40">
-                <span>✨ ${toast}</span>
+                <span>✨ ${escapeHtml(toast)}</span>
             </div>` : ''}
 
             <!-- Top Segmented Sliding Switcher (Always accessible on Mobile & Desktop) -->
@@ -537,7 +539,7 @@ export function renderAuthView(data: { mode?: 'login' | 'signup'; toast?: string
                             <div>
                                 <label for="signup-password" class="block text-xs font-semibold text-slate-300 mb-1">Password</label>
                                 <div class="relative flex items-center">
-                                    <input type="password" id="signup-password" name="password" placeholder="At least 6 characters" required minlength="6" autocomplete="new-password"
+                                    <input type="password" id="signup-password" name="password" placeholder="At least 8 characters (letters &amp; numbers)" required minlength="8" autocomplete="new-password"
                                            class="auth-input w-full pl-3.5 pr-20 py-2.5 rounded-xl border border-slate-700 text-sm placeholder-slate-500 focus:outline-none focus:border-emerald-500 transition">
                                     <button type="button"
                                             id="signup-pw-toggle-btn"
@@ -598,15 +600,21 @@ export function renderAuthView(data: { mode?: 'login' | 'signup'; toast?: string
         var currentPinBuffer = '';
         var pinStrikes = 0;
         var MAX_PIN_STRIKES = 3;
+        var HAS_SERVER_QUICK_PIN = ${has_quick_pin ? 'true' : 'false'};
 
-        function getSavedQuickPin() {
+        function getCsrfToken() {
+            var meta = document.querySelector('meta[name="csrf-token"]');
+            if (meta && meta.getAttribute('content')) return meta.getAttribute('content');
+            var m = document.cookie.match(/(?:^|;\\s*)finatrack_csrf=([^;]+)/);
+            return m ? decodeURIComponent(m[1]) : '';
+        }
+
+        function hasSavedQuickPin() {
+            if (HAS_SERVER_QUICK_PIN) return true;
             try {
-                var localPin = localStorage.getItem('finatrack_quick_pin');
-                if (localPin && /^\\d{4}$/.test(localPin)) return localPin;
-                var match = document.cookie.match(/(?:^|;\\s*)finatrack_quick_pin=(\\d{4})/);
-                return match ? match[1] : null;
+                return /(?:^|;\\s*)finatrack_has_pin=1(?:;|$)/.test(document.cookie);
             } catch (e) {
-                return null;
+                return false;
             }
         }
 
@@ -705,15 +713,22 @@ export function renderAuthView(data: { mode?: 'login' | 'signup'; toast?: string
         }
 
         function resetQuickPin() {
-            try {
-                localStorage.removeItem('finatrack_quick_pin');
-            } catch (e) {}
-            document.cookie = 'finatrack_quick_pin=; Path=/; Max-Age=0';
+            try { localStorage.removeItem('finatrack_quick_pin'); } catch (e) {}
             currentPinBuffer = '';
             updatePinDotsUI();
+            if (window.fetch) {
+                fetch('/auth/pin/clear', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/x-www-form-urlencoded',
+                        'X-CSRF-Token': getCsrfToken()
+                    },
+                    body: 'redirect_to=' + encodeURIComponent('/login')
+                }).catch(function() {});
+            }
             var errEl = document.getElementById('quick-pin-error');
             if (errEl) {
-                errEl.innerHTML = '✨ PIN reset. Enter any 4 digits to unlock &amp; set your new PIN!';
+                errEl.textContent = 'PIN cleared. Sign in with Email & Password to set a new Quick PIN.';
                 errEl.className = 'px-3 py-1.5 rounded-xl bg-indigo-950/70 border border-indigo-500/40 text-indigo-300 text-xs font-bold';
                 errEl.classList.remove('hidden');
             }
@@ -727,11 +742,6 @@ export function renderAuthView(data: { mode?: 'login' | 'signup'; toast?: string
             if (redirInput && targetUrl) redirInput.value = targetUrl;
 
             if (currentPinBuffer.length === 4) {
-                try {
-                    localStorage.setItem('finatrack_quick_pin', currentPinBuffer);
-                    document.cookie = 'finatrack_quick_pin=' + encodeURIComponent(currentPinBuffer) + '; Path=/; Max-Age=31536000; SameSite=Lax';
-                } catch (e) {}
-
                 if (hiddenInput) hiddenInput.value = currentPinBuffer;
 
                 // Animate dots indicating processing
@@ -745,7 +755,8 @@ export function renderAuthView(data: { mode?: 'login' | 'signup'; toast?: string
                         method: 'POST',
                         headers: {
                             'Content-Type': 'application/x-www-form-urlencoded',
-                            'Accept': 'application/json'
+                            'Accept': 'application/json',
+                            'X-CSRF-Token': getCsrfToken()
                         },
                         body: 'pin=' + encodeURIComponent(currentPinBuffer) + '&redirect_to=' + encodeURIComponent(targetUrl)
                     }).then(function(res) {
@@ -773,7 +784,6 @@ export function renderAuthView(data: { mode?: 'login' | 'signup'; toast?: string
 
         document.addEventListener('DOMContentLoaded', function() {
             var params = new URLSearchParams(window.location.search);
-            var savedPin = getSavedQuickPin();
             var redirParam = params.get('redirect_to');
             var redirInput = document.getElementById('quick-pin-redirect-to');
             if (redirInput && redirParam) {
@@ -786,7 +796,7 @@ export function renderAuthView(data: { mode?: 'login' | 'signup'; toast?: string
                 return;
             }
 
-            if (params.get('method') === 'pin' || (savedPin && /^\d{4}$/.test(savedPin) && params.get('method') !== 'email')) {
+            if (params.get('method') === 'pin' || (hasSavedQuickPin() && params.get('method') !== 'email')) {
                 switchLoginMethod('pin');
             } else {
                 switchLoginMethod('email');

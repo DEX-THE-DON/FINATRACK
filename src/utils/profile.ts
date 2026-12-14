@@ -1,4 +1,5 @@
 import { getCookie, setCookie } from 'hono/cookie';
+import { buildCookieOptions } from './security';
 
 export type ProfileMode = 'RIDER' | 'TRADER' | 'SALARIED';
 
@@ -54,11 +55,10 @@ export function getActiveProfile(c: any): ProfileMode {
 
 export function setActiveProfile(c: any, mode: ProfileMode): void {
   try {
-    setCookie(c, 'finatrack_profile', mode, {
-      path: '/',
+    setCookie(c, 'finatrack_profile', mode, buildCookieOptions(c, {
       maxAge: 60 * 60 * 24 * 365,
-      sameSite: 'Lax',
-    });
+      httpOnly: true,
+    }));
   } catch (e) {}
 }
 

@@ -1,8 +1,9 @@
 import { Hono } from 'hono';
 import { getCookie, setCookie } from 'hono/cookie';
-import { AppEnv, getRequestContext } from '../db/supabase';
+import { AppEnv, getRequestContext, scopeQueryByOwner } from '../db/supabase';
 import { toDecimal, allocateWaterfallSplit } from '../utils/math';
 import { resolveEffectiveAllocationRules } from './finance';
+import { buildCookieOptions, parseSafeAmount, parseSafeDate, parseSafeInt, sanitizeText } from '../utils/security';
 
 export const salariedRoutes = new Hono<{ Bindings: AppEnv }>();
 
@@ -153,11 +154,10 @@ export function getSavedSalariedLoans(c: any): SalariedLoanRecord[] {
 export function saveSalariedLoansCookie(c: any, loans: SalariedLoanRecord[]): void {
   try {
     const trimmed = loans.slice(0, 40);
-    setCookie(c, 'finatrack_salaried_loans', encodeURIComponent(JSON.stringify(trimmed)), {
-      path: '/',
+    setCookie(c, 'finatrack_salaried_loans', encodeURIComponent(JSON.stringify(trimmed)), buildCookieOptions(c, {
       maxAge: 60 * 60 * 24 * 365,
-      sameSite: 'Lax',
-    });
+      httpOnly: true,
+    }));
   } catch (e) {}
 }
 
@@ -244,11 +244,10 @@ export function getSalariedConfig(c: any): SalariedConfig {
 
 export function saveSalariedConfigCookie(c: any, config: SalariedConfig): void {
   try {
-    setCookie(c, 'finatrack_salaried_config', encodeURIComponent(JSON.stringify(config)), {
-      path: '/',
+    setCookie(c, 'finatrack_salaried_config', encodeURIComponent(JSON.stringify(config)), buildCookieOptions(c, {
       maxAge: 60 * 60 * 24 * 365,
-      sameSite: 'Lax',
-    });
+      httpOnly: true,
+    }));
   } catch (e) {}
 }
 
@@ -280,14 +279,14 @@ salariedRoutes.post('/salaried/config', async (c) => {
   const current = getSalariedConfig(c);
 
   const updated: SalariedConfig = {
-    monthly_net_salary: Math.max(0, parseFloat(String(body['monthly_net_salary'] || '65000')) || current.monthly_net_salary),
+    monthly_net_salary: parseSafeAmount(body['monthly_net_salary'], { fallback: current.monthly_net_salary }) || current.monthly_net_salary,
     monthly_gross_salary: body['monthly_gross_salary'] !== undefined
-      ? Math.max(0, parseFloat(String(body['monthly_gross_salary'] || '0')) || 0)
+      ? parseSafeAmount(body['monthly_gross_salary'])
       : current.monthly_gross_salary,
-    payday_day: Math.min(31, Math.max(1, parseInt(String(body['payday_day'] || '28'), 10) || current.payday_day)),
-    side_hustle_estimate: Math.max(0, parseFloat(String(body['side_hustle_estimate'] || '0')) || 0),
-    employer_name: String(body['employer_name'] || current.employer_name).trim(),
-    living_budget_monthly: Math.max(0, parseFloat(String(body['living_budget_monthly'] || '18000')) || current.living_budget_monthly),
+    payday_day: parseSafeInt(body['payday_day'], { min: 1, max: 31, fallback: current.payday_day }),
+    side_hustle_estimate: parseSafeAmount(body['side_hustle_estimate']),
+    employer_name: sanitizeText(body['employer_name'] || current.employer_name, 120),
+    living_budget_monthly: parseSafeAmount(body['living_budget_monthly'], { fallback: current.living_budget_monthly }) || current.living_budget_monthly,
   };
 
   saveSalariedConfigCookie(c, updated);
@@ -298,8 +297,8 @@ salariedRoutes.post('/salaried/payslip/apply', async (c) => {
   const body = await c.req.parseBody();
   const current = getSalariedConfig(c);
 
-  const grossSalary = Math.max(0, parseFloat(String(body['gross_salary'] || '0')) || 0);
-  const checkoffDeductions = Math.max(0, parseFloat(String(body['checkoff_deductions'] || '0')) || 0);
+  const grossSalary = parseSafeAmount(body['gross_salary']);
+  const checkoffDeductions = parseSafeAmount(body['checkoff_deductions']);
 
   if (grossSalary <= 0) {
     return c.redirect('/salaried?toast=Please+enter+a+valid+Gross+Salary#payslip-calculator-card', 303);
@@ -327,7 +326,7 @@ salariedRoutes.post('/salaried/payday/split', async (c) => {
   const body = await c.req.parseBody();
   const config = getSalariedConfig(c);
 
-  const salaryAmount = parseFloat(String(body['salary_amount'] || config.monthly_net_salary)) || config.monthly_net_salary;
+  const salaryAmount = parseSafeAmount(body['salary_amount'] ?? config.monthly_net_salary, { fallback: config.monthly_net_salary });
   if (salaryAmount <= 0) {
     return c.redirect('/salaried?toast=Please+enter+a+valid+salary+amount', 303);
   }
@@ -335,7 +334,7 @@ salariedRoutes.post('/salaried/payday/split', async (c) => {
   const autoDeductCheckoffs = body['auto_deduct_checkoffs'] === '1' || body['auto_deduct_checkoffs'] === 'on' || body['auto_deduct_checkoffs'] === 'true';
 
   // Use effective allocation rules
-  const { data: dbRules } = await supabase.from('allocation_rules').select('*').eq(userId ? 'user_id' : 'id', userId || 'demo');
+  const { data: dbRules } = await scopeQueryByOwner(supabase.from('allocation_rules').select('*'), userId);
   const rules = resolveEffectiveAllocationRules(c, dbRules || []);
 
   const splitResults = allocateWaterfallSplit(
@@ -352,13 +351,9 @@ salariedRoutes.post('/salaried/payday/split', async (c) => {
   const today = new Date().toISOString().slice(0, 10);
   let accounts: any[] = [];
   try {
-    const accQuery = userId ? supabase.from('accounts').select('*').eq('user_id', userId) : supabase.from('accounts').select('*').is('user_id', null);
+    const accQuery = scopeQueryByOwner(supabase.from('accounts').select('*'), userId);
     const { data: accData } = await accQuery.order('created_at', { ascending: true });
     accounts = (accData && accData.length > 0) ? accData : [];
-    if (accounts.length === 0) {
-      const { data: anyAccs } = await supabase.from('accounts').select('*').order('created_at', { ascending: true });
-      accounts = anyAccs || [];
-    }
   } catch (e) {
     accounts = [];
   }
@@ -384,7 +379,7 @@ salariedRoutes.post('/salaried/payday/split', async (c) => {
     if (targetAcc) {
       const newBal = toDecimal(targetAcc.balance).plus(splitAmt).toNumber();
       try {
-        await supabase.from('accounts').update({ balance: newBal }).eq('id', targetAcc.id);
+        await scopeQueryByOwner(supabase.from('accounts').update({ balance: newBal }).eq('id', targetAcc.id), userId);
         await supabase.from('transactions').insert({
           ...(userId ? { user_id: userId } : {}),
           account_id: targetAcc.id,
@@ -405,7 +400,7 @@ salariedRoutes.post('/salaried/payday/split', async (c) => {
     try {
       let dbDebts: any[] = [];
       try {
-        const { data: dData } = await supabase.from('debts').select('*').eq(userId ? 'user_id' : 'id', userId || 'demo');
+        const { data: dData } = await scopeQueryByOwner(supabase.from('debts').select('*'), userId);
         dbDebts = dData || [];
       } catch (e) {}
 
@@ -430,12 +425,13 @@ salariedRoutes.post('/salaried/payday/split', async (c) => {
 
           // Update Supabase debt if present
           try {
-            let upQ = supabase
-              .from('debts')
-              .update({ paid_amount: newPaid.toFixed(2), status: newStatus })
-              .eq('id', loan.id);
-            if (userId) upQ = upQ.eq('user_id', userId);
-            await upQ;
+            await scopeQueryByOwner(
+              supabase
+                .from('debts')
+                .update({ paid_amount: newPaid.toFixed(2), status: newStatus })
+                .eq('id', loan.id),
+              userId
+            );
           } catch (e) {}
 
           // Update cookie loan
@@ -469,17 +465,17 @@ salariedRoutes.post('/salaried/loans/create', async (c) => {
   const { supabase, userId } = await getRequestContext(c);
   const body = await c.req.parseBody();
 
-  const person_name = String(body['person_name'] || '').trim();
+  const person_name = sanitizeText(body['person_name'], 120);
   const debt_type: 'I_OWE' | 'OWED_TO_ME' = String(body['debt_type'] || 'I_OWE') === 'OWED_TO_ME' ? 'OWED_TO_ME' : 'I_OWE';
-  const loan_category = String(body['loan_category'] || (debt_type === 'I_OWE' ? 'SACCO / Checkoff Loan' : 'Personal Credit / Lent')).trim();
-  const total_amount = Math.max(0, parseFloat(String(body['total_amount'] || '0')) || 0);
-  const paid_amount = Math.max(0, parseFloat(String(body['paid_amount'] || '0')) || 0);
-  const monthly_installment = Math.max(0, parseFloat(String(body['monthly_installment'] || '0')) || 0);
-  const issued_at = String(body['issued_at'] || new Date().toISOString().slice(0, 10));
-  const due_at = String(body['due_at'] || new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10));
-  const description = String(body['description'] || '').trim();
+  const loan_category = sanitizeText(body['loan_category'] || (debt_type === 'I_OWE' ? 'SACCO / Checkoff Loan' : 'Personal Credit / Lent'), 80);
+  const total_amount = parseSafeAmount(body['total_amount']);
+  const paid_amount = parseSafeAmount(body['paid_amount']);
+  const monthly_installment = parseSafeAmount(body['monthly_installment']);
+  const issued_at = parseSafeDate(body['issued_at']);
+  const due_at = parseSafeDate(body['due_at'], new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10));
+  const description = sanitizeText(body['description'], 300);
   const link_account = body['link_account'] === 'on' || body['link_account'] === 'true';
-  const account_id = String(body['account_id'] || '');
+  const account_id = sanitizeText(body['account_id'], 80);
 
   if (!person_name || total_amount <= 0) {
     return c.redirect('/salaried?toast=Please+provide+counterparty+name+and+valid+loan+amount#salaried-loans-card', 303);
@@ -538,12 +534,12 @@ salariedRoutes.post('/salaried/loans/create', async (c) => {
     try {
       const netCashAmount = Math.max(0, total_amount - paid_amount);
       if (netCashAmount > 0) {
-        const { data: acc } = await supabase.from('accounts').select('*').eq('id', account_id).single();
+        const { data: acc } = await scopeQueryByOwner(supabase.from('accounts').select('*').eq('id', account_id), userId).single();
         if (acc) {
           // I_OWE = borrowed cash received (+balance), OWED_TO_ME = money lent out from account (-balance)
           const currentBal = toDecimal(acc.balance);
           const updatedBal = debt_type === 'I_OWE' ? currentBal.plus(netCashAmount) : currentBal.minus(netCashAmount);
-          await supabase.from('accounts').update({ balance: updatedBal.toFixed(2) }).eq('id', account_id);
+          await scopeQueryByOwner(supabase.from('accounts').update({ balance: updatedBal.toFixed(2) }).eq('id', account_id), userId);
 
           await supabase.from('transactions').insert([
             {
@@ -574,8 +570,8 @@ salariedRoutes.post('/salaried/loans/repay/:id', async (c) => {
   const loanId = c.req.param('id');
   const body = await c.req.parseBody();
 
-  const repayAmount = Math.max(0, parseFloat(String(body['repayment_amount'] || '0')) || 0);
-  const accountId = String(body['account_id'] || '');
+  const repayAmount = parseSafeAmount(body['repayment_amount']);
+  const accountId = sanitizeText(body['account_id'], 80);
 
   if (repayAmount <= 0) {
     return c.redirect('/salaried?toast=Enter+a+valid+repayment+or+collection+amount#salaried-loans-card', 303);
@@ -588,9 +584,7 @@ salariedRoutes.post('/salaried/loans/repay/:id', async (c) => {
 
   // Also check Supabase debts table
   try {
-    let query = supabase.from('debts').select('*').eq('id', loanId);
-    if (userId) query = query.eq('user_id', userId);
-    const { data: dbDebt } = await query.single();
+    const { data: dbDebt } = await scopeQueryByOwner(supabase.from('debts').select('*').eq('id', loanId), userId).single();
     if (dbDebt) {
       targetLoan = {
         id: String(dbDebt.id),
@@ -618,15 +612,16 @@ salariedRoutes.post('/salaried/loans/repay/:id', async (c) => {
 
   // Update Supabase if present
   try {
-    let updateQ = supabase
-      .from('debts')
-      .update({
-        paid_amount: newPaid.toFixed(2),
-        status: newStatus,
-      })
-      .eq('id', loanId);
-    if (userId) updateQ = updateQ.eq('user_id', userId);
-    await updateQ;
+    await scopeQueryByOwner(
+      supabase
+        .from('debts')
+        .update({
+          paid_amount: newPaid.toFixed(2),
+          status: newStatus,
+        })
+        .eq('id', loanId),
+      userId
+    );
   } catch (e) {}
 
   // Update Cookie
@@ -651,12 +646,12 @@ salariedRoutes.post('/salaried/loans/repay/:id', async (c) => {
   // Always record transaction in ledger (and update account balance if an account was selected)
   try {
     if (accountId) {
-      const { data: acc } = await supabase.from('accounts').select('*').eq('id', accountId).single();
+      const { data: acc } = await scopeQueryByOwner(supabase.from('accounts').select('*').eq('id', accountId), userId).single();
       if (acc) {
         const currentBal = toDecimal(acc.balance);
         const updatedBal =
           targetLoan.debt_type === 'I_OWE' ? currentBal.minus(repayAmount) : currentBal.plus(repayAmount);
-        await supabase.from('accounts').update({ balance: updatedBal.toFixed(2) }).eq('id', accountId);
+        await scopeQueryByOwner(supabase.from('accounts').update({ balance: updatedBal.toFixed(2) }).eq('id', accountId), userId);
       }
     }
 
@@ -693,15 +688,17 @@ salariedRoutes.post('/salaried/loans/toggle-status/:id', async (c) => {
   let newStatus: 'ACTIVE' | 'PAID' = 'PAID';
 
   try {
-    let query = supabase.from('debts').select('status, total_amount, paid_amount').eq('id', loanId);
-    if (userId) query = query.eq('user_id', userId);
-    const { data: existing } = await query.single();
+    const { data: existing } = await scopeQueryByOwner(
+      supabase.from('debts').select('status, total_amount, paid_amount').eq('id', loanId),
+      userId
+    ).single();
     if (existing) {
       newStatus = existing.status === 'ACTIVE' ? 'PAID' : 'ACTIVE';
       const updatedPaid = newStatus === 'PAID' ? existing.total_amount : existing.paid_amount;
-      let upQ = supabase.from('debts').update({ status: newStatus, paid_amount: updatedPaid }).eq('id', loanId);
-      if (userId) upQ = upQ.eq('user_id', userId);
-      await upQ;
+      await scopeQueryByOwner(
+        supabase.from('debts').update({ status: newStatus, paid_amount: updatedPaid }).eq('id', loanId),
+        userId
+      );
     } else if (cookieIdx >= 0) {
       newStatus = cookieLoans[cookieIdx].status === 'ACTIVE' ? 'PAID' : 'ACTIVE';
     }
@@ -728,9 +725,7 @@ salariedRoutes.post('/salaried/loans/delete/:id', async (c) => {
   const loanId = c.req.param('id');
 
   try {
-    let delQ = supabase.from('debts').delete().eq('id', loanId);
-    if (userId) delQ = delQ.eq('user_id', userId);
-    await delQ;
+    await scopeQueryByOwner(supabase.from('debts').delete().eq('id', loanId), userId);
   } catch (e) {}
 
   const cookieLoans = getSavedSalariedLoans(c).filter((l) => String(l.id) !== String(loanId));
