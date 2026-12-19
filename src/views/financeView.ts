@@ -32,6 +32,8 @@ export function renderFinanceDashboard(data: any): string {
     total_mmf_accrued_profit = 0.0,
     total_mmf_principal = 0.0,
     strict_saver_config = null,
+    daily_quest = null,
+    webhook_token_preview = '',
     flex_schedule = null,
     today_iso = new Date().toISOString().slice(0, 10),
     allocation_rules = [],
@@ -3117,6 +3119,75 @@ export function renderFinanceDashboard(data: any): string {
             </div>
         </div>
 
+        ${daily_quest ? (() => {
+          const homeFaceDown = daily_quest.mode === 'FLEX_RANDOM' && !daily_quest.isRevealedToday;
+          return `
+        <!-- 🎴 Compact Smart Mystery Deck Banner -->
+        <div id="home-morning-quest-banner" class="bg-gradient-to-r from-indigo-950 via-purple-950 to-slate-900 text-white rounded-2xl p-4 border ${homeFaceDown ? 'border-amber-400/70' : 'border-purple-500/50'} shadow-md flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
+            ${homeFaceDown ? `
+            <div class="flex items-center gap-3">
+                <div class="w-10 h-10 rounded-xl bg-gradient-to-tr from-amber-400 via-pink-500 to-purple-600 flex items-center justify-center text-xl shadow-md shrink-0">
+                    🎴
+                </div>
+                <div>
+                    <div class="flex items-center gap-2 flex-wrap">
+                        <span class="text-[10px] font-black uppercase tracking-wider text-amber-300">Morning Mystery Card (${escapeHtml(daily_quest.today.dayLabel)})</span>
+                        <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-900/90 text-purple-200 border border-purple-500/40">
+                            Ksh ${daily_quest.minGrossKes.toLocaleString()}–${daily_quest.maxGrossKes.toLocaleString()}
+                        </span>
+                    </div>
+                    <p class="text-sm sm:text-base font-black text-white leading-tight mt-0.5">
+                        Today's Mystery Card is Ready — Flip to reveal your target!
+                    </p>
+                </div>
+            </div>
+            <div class="flex items-center gap-2 shrink-0 w-full sm:w-auto">
+                <form action="/rider/daily-quest/reroll" method="POST" class="inline">
+                    <input type="hidden" name="action" value="reveal">
+                    <input type="hidden" name="redirect_to" value="/">
+                    <button type="submit" class="px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-amber-400 to-pink-500 hover:from-amber-300 hover:to-pink-400 text-slate-950 font-black text-xs transition active:scale-95 shadow-xs">
+                        🎴 Flip Card
+                    </button>
+                </form>
+                <a href="/rider#morning-quest-card" class="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 border border-white/20 text-white font-bold text-xs transition active:scale-95">
+                    🛵 Open Deck →
+                </a>
+            </div>
+            ` : `
+            <div class="flex items-center gap-3">
+                <div class="w-10 h-10 rounded-xl bg-gradient-to-tr from-amber-500 to-pink-500 flex items-center justify-center text-xl shadow-md shrink-0">
+                    ${escapeHtml(daily_quest.today.tierIcon)}
+                </div>
+                <div>
+                    <div class="flex items-center gap-2 flex-wrap">
+                        <span class="text-[10px] font-black uppercase tracking-wider text-amber-300">Today's Morning Quest (${escapeHtml(daily_quest.today.dayLabel)})</span>
+                        <span class="px-2 py-0.5 rounded-full text-[10px] font-black border ${daily_quest.today.tierColorClass}">
+                            ${escapeHtml(daily_quest.today.tierBadge)}
+                        </span>
+                    </div>
+                    <p class="text-base sm:text-lg font-black text-white leading-tight mt-0.5">
+                        Target: <span class="text-amber-300">Ksh ${Number(daily_quest.today.grossTargetKes).toLocaleString()}</span>
+                        <span class="text-xs font-semibold text-purple-200 ml-1.5">Net Ksh ${Number(daily_quest.today.netTargetKes).toLocaleString()} • ${escapeHtml(daily_quest.today.hypeLine)}</span>
+                    </p>
+                </div>
+            </div>
+            <div class="flex items-center gap-2 shrink-0 w-full sm:w-auto">
+                <form action="/rider/daily-quest/reroll" method="POST" class="inline">
+                    <input type="hidden" name="action" value="reroll">
+                    <input type="hidden" name="redirect_to" value="/">
+                    <button type="submit" class="px-3 py-1.5 rounded-xl bg-gradient-to-r from-amber-500 to-pink-500 hover:from-amber-400 hover:to-pink-400 text-slate-950 font-black text-xs transition active:scale-95 shadow-xs">
+                        🎲 Re-roll
+                    </button>
+                </form>
+                <a href="/rider#morning-quest-card" class="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 border border-white/20 text-white font-bold text-xs transition active:scale-95">
+                    🛵 Open Rider Quest →
+                </a>
+            </div>
+            `}
+        </div>
+        `;
+        })() : ''}
+
         <!-- ⚡ SMART 1-LINE AUTO-ENTRY & AUTOPILOT INTELLIGENCE HUB (Put Less In, Let Finatrack Do The Work!) -->
         <div id="smart-autopilot-hub" class="bg-gradient-to-br from-slate-900 via-indigo-950/95 to-slate-900 text-white rounded-3xl p-4 sm:p-5 border border-indigo-600/50 shadow-xl space-y-4">
             <div class="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-2.5">
@@ -3143,7 +3214,7 @@ export function renderFinanceDashboard(data: any): string {
             </div>
 
             <!-- 1-Line Smart Command Input -->
-            <form action="/smart-entry" method="POST" class="flex flex-col sm:flex-row gap-2">
+            <form id="home-smart-entry-form" action="/smart-entry" method="POST" class="flex flex-col sm:flex-row gap-2">
                 <input type="hidden" name="redirect_to" value="/">
                 <input
                     id="smart-command-input"
@@ -3155,10 +3226,17 @@ export function renderFinanceDashboard(data: any): string {
                     class="flex-1 px-3.5 py-2.5 bg-slate-950/90 border border-indigo-600/70 focus:border-cyan-400 focus:ring-2 focus:ring-cyan-400/40 rounded-xl text-xs sm:text-sm font-semibold text-white placeholder-slate-400 outline-none"
                     required
                 >
+                <button type="button" onclick="startVoiceSmartEntry('smart-command-input', 'home-voice-status')" title="Voice-to-Entry Mic" class="px-3.5 py-2.5 bg-indigo-700 hover:bg-indigo-600 text-white text-xs sm:text-sm font-black rounded-xl shadow-md transition active:scale-95 shrink-0 flex items-center justify-center">
+                    <span>🎙️</span>
+                </button>
                 <button type="submit" class="px-5 py-2.5 bg-gradient-to-r from-emerald-500 to-cyan-500 hover:from-emerald-400 hover:to-cyan-400 text-slate-950 text-xs sm:text-sm font-black rounded-xl shadow-md transition active:scale-95 shrink-0 flex items-center justify-center gap-1.5">
                     <span>⚡ Auto-Log</span>
                 </button>
             </form>
+            <div class="text-[11px] flex items-center justify-between gap-2">
+                <span id="home-voice-status" class="text-cyan-300 font-semibold"></span>
+            </div>
+            <div id="home-offline-queue-banner" class="hidden p-2.5 rounded-xl bg-amber-500/20 border border-amber-400/50 text-amber-200 text-xs font-bold"></div>
 
             <!-- Live As-You-Type Parsed Preview Pills (XSS-Safe via textContent) -->
             <div id="smart-command-preview" class="hidden flex flex-wrap items-center gap-1.5 text-[11px]"></div>
@@ -4508,6 +4586,37 @@ export function renderFinanceDashboard(data: any): string {
                     </div>
                 </div>
             </form>
+
+            <!-- 📲 Zero-Touch Android Auto-SMS Webhook Pairing -->
+            <details id="android-webhook-pair-panel" ${webhook_token_preview ? 'open' : ''} class="mt-3 p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-950/70 border border-emerald-200 dark:border-emerald-800/60 text-xs">
+                <summary class="cursor-pointer font-black text-emerald-700 dark:text-emerald-300 flex items-center justify-between">
+                    <span>📲 Pair Android Auto-SMS Webhook (Zero-Touch Logging)</span>
+                    <span class="text-[10px] font-bold text-gray-500 dark:text-gray-400">HTTPS • Token Protected</span>
+                </summary>
+                <div class="mt-3 space-y-2.5 text-gray-700 dark:text-gray-300">
+                    <p class="text-[11px]">
+                        Configure your Android <code class="px-1 py-0.5 rounded bg-gray-200 dark:bg-gray-800 font-mono">MpesaSmsReceiver</code> to POST JSON <code class="px-1 py-0.5 rounded bg-gray-200 dark:bg-gray-800 font-mono">{"sms": "..."}</code> to
+                        <code class="px-1 py-0.5 rounded bg-gray-200 dark:bg-gray-800 font-mono">/api/mpesa/webhook</code> with header
+                        <code class="px-1 py-0.5 rounded bg-gray-200 dark:bg-gray-800 font-mono">X-Finatrack-Webhook-Token</code>.
+                    </p>
+                    <form action="/api/mpesa/webhook/pair" method="POST" class="flex flex-wrap items-center gap-2">
+                        <button type="submit" class="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs rounded-xl transition active:scale-95">
+                            🔑 Generate / Rotate Phone Token
+                        </button>
+                    </form>
+                    ${webhook_token_preview ? `
+                    <div class="space-y-1">
+                        <label class="block text-[10px] font-bold uppercase text-amber-600 dark:text-amber-300">Latest Token (Copy within 5 min — Rotating invalidates old phone token)</label>
+                        <div class="flex flex-col sm:flex-row gap-2">
+                            <input id="webhook-token-preview-input" type="text" readonly value="${escapeHtml(webhook_token_preview)}" class="flex-1 px-3 py-2 rounded-xl bg-white dark:bg-gray-900 border border-emerald-400/60 font-mono text-[11px] text-gray-900 dark:text-emerald-200">
+                            <button type="button" onclick="copyWebhookToken()" class="px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs shrink-0 transition active:scale-95">
+                                📋 Copy Token
+                            </button>
+                        </div>
+                        <span id="webhook-copy-status" class="text-[10px] font-bold text-emerald-600 dark:text-emerald-400"></span>
+                    </div>` : ''}
+                </div>
+            </details>
         </div>
 
         <!-- 🎯 Savings Goals & Asset Targets Card -->
@@ -7267,6 +7376,131 @@ export function renderFinanceDashboard(data: any): string {
                 dropdown.classList.add('hidden');
             }
         });
+
+        function copyWebhookToken() {
+            const inp = document.getElementById('webhook-token-preview-input');
+            const st = document.getElementById('webhook-copy-status');
+            if (!inp) return;
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+                navigator.clipboard.writeText(inp.value).then(() => {
+                    if (st) st.textContent = '✅ Copied! Paste into X-Finatrack-Webhook-Token header on your phone.';
+                }).catch(() => {
+                    inp.select();
+                    if (st) st.textContent = 'Selected — tap Copy on your device.';
+                });
+            } else {
+                inp.select();
+                if (st) st.textContent = 'Selected — tap Copy on your device.';
+            }
+        }
+
+        function startVoiceSmartEntry(inputId, statusId) {
+            const inputEl = document.getElementById(inputId);
+            const statusEl = document.getElementById(statusId);
+            const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+            if (!SpeechRec) {
+                if (statusEl) statusEl.textContent = 'Voice input not supported on this browser.';
+                return;
+            }
+            const rec = new SpeechRec();
+            rec.lang = 'en-KE';
+            rec.interimResults = false;
+            rec.maxAlternatives = 1;
+            if (statusEl) statusEl.textContent = '🎙️ Listening...';
+            rec.onresult = (event) => {
+                const transcript = event.results && event.results[0] && event.results[0][0] ? String(event.results[0][0].transcript || '').trim() : '';
+                if (inputEl && transcript) {
+                    inputEl.value = transcript;
+                    inputEl.focus();
+                    if (typeof previewSmartCommand === 'function') previewSmartCommand(transcript);
+                    if (statusEl) statusEl.textContent = '✅ Heard: ' + transcript;
+                }
+            };
+            rec.onerror = () => {
+                if (statusEl) statusEl.textContent = '⚠️ Mic unavailable or permission denied.';
+            };
+            rec.onend = () => {
+                setTimeout(() => {
+                    if (statusEl && statusEl.textContent === '🎙️ Listening...') statusEl.textContent = '';
+                }, 1500);
+            };
+            try { rec.start(); } catch (e) {
+                if (statusEl) statusEl.textContent = '⚠️ Could not start microphone.';
+            }
+        }
+
+        const HOME_OFFLINE_QUEUE_KEY = 'finatrack_offline_queue_v1';
+        function readHomeOfflineQueue() {
+            try {
+                const arr = JSON.parse(localStorage.getItem(HOME_OFFLINE_QUEUE_KEY) || '[]');
+                return Array.isArray(arr) ? arr : [];
+            } catch (e) { return []; }
+        }
+        function renderHomeOfflineBanner() {
+            const banner = document.getElementById('home-offline-queue-banner');
+            if (!banner) return;
+            const q = readHomeOfflineQueue();
+            if (q.length > 0) {
+                banner.classList.remove('hidden');
+                banner.textContent = '📶 ' + q.length + ' offline log' + (q.length === 1 ? '' : 's') + ' queued — will auto-sync when back online.';
+            } else {
+                banner.classList.add('hidden');
+                banner.textContent = '';
+            }
+        }
+        function flushHomeOfflineQueue() {
+            if (!navigator.onLine) return;
+            const q = readHomeOfflineQueue();
+            if (q.length === 0) return;
+            const csrf = typeof getCsrfToken === 'function' ? getCsrfToken() : '';
+            const remaining = [];
+            Promise.all(q.map((item) => {
+                const body = new URLSearchParams({
+                    smart_input: String(item.text || ''),
+                    redirect_to: String(item.redirect_to || '/'),
+                    _csrf: csrf
+                }).toString();
+                return fetch('/smart-entry', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/x-www-form-urlencoded',
+                        'X-CSRF-Token': csrf
+                    },
+                    body
+                }).then((res) => {
+                    if (!res.ok && res.status !== 303) remaining.push(item);
+                }).catch(() => {
+                    remaining.push(item);
+                });
+            })).then(() => {
+                try { localStorage.setItem(HOME_OFFLINE_QUEUE_KEY, JSON.stringify(remaining)); } catch (e) {}
+                renderHomeOfflineBanner();
+            });
+        }
+        document.addEventListener('DOMContentLoaded', () => {
+            renderHomeOfflineBanner();
+            if (navigator.onLine) flushHomeOfflineQueue();
+            const homeSmartForm = document.getElementById('home-smart-entry-form');
+            if (homeSmartForm) {
+                homeSmartForm.addEventListener('submit', (ev) => {
+                    if (!navigator.onLine) {
+                        ev.preventDefault();
+                        const inp = document.getElementById('smart-command-input');
+                        const txt = inp ? String(inp.value || '').trim() : '';
+                        if (txt) {
+                            const q = readHomeOfflineQueue();
+                            q.push({ text: txt, redirect_to: '/', ts: Date.now() });
+                            try { localStorage.setItem(HOME_OFFLINE_QUEUE_KEY, JSON.stringify(q)); } catch (e) {}
+                            if (inp) inp.value = '';
+                            renderHomeOfflineBanner();
+                        }
+                    }
+                });
+            }
+        });
+        window.addEventListener('online', flushHomeOfflineQueue);
+        window.startVoiceSmartEntry = startVoiceSmartEntry;
+        window.copyWebhookToken = copyWebhookToken;
     </script>
 </body>
 </html>`;

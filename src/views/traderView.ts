@@ -7,6 +7,7 @@ export function renderTraderDashboard(data: {
   trader_config: TraderConfig;
   trader_logs: TraderCloseoutLog[];
   trader_credits: TraderCustomerCredit[];
+  trader_daily_quest?: any;
   toast?: string;
   current_currency?: string;
   today_shift_net?: number;
@@ -17,6 +18,7 @@ export function renderTraderDashboard(data: {
     trader_config,
     trader_logs = [],
     trader_credits = [],
+    trader_daily_quest = null,
     toast = '',
     current_currency = 'Ksh',
   } = data;
@@ -216,14 +218,105 @@ export function renderTraderDashboard(data: {
     <main class="max-w-7xl mx-auto px-3.5 sm:px-6 lg:px-8 py-4 sm:py-6 space-y-5 sm:space-y-6">
 
         <!-- ⚡ Smart 1-Line Auto-Entry Bar (Trader / Mama Mboga Mode) -->
-        <form action="/smart-entry" method="POST" class="bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800/70 rounded-2xl p-3 sm:p-4 shadow-xs flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
-            <input type="hidden" name="redirect_to" value="/trader">
-            <span class="text-xs font-black text-emerald-700 dark:text-emerald-300 shrink-0 flex items-center gap-1.5">
-                <span>🧠</span> <span>1-Line Smart Log:</span>
-            </span>
-            <input type="text" name="smart_input" autocomplete="off" placeholder='e.g. "sales 4.5k, stock 2k, transport 200" or paste M-Pesa SMS...' class="flex-1 px-3 py-2 bg-gray-50 dark:bg-slate-950 border border-gray-200 dark:border-slate-800 rounded-xl text-xs font-semibold text-gray-900 dark:text-white focus:ring-2 focus:ring-emerald-400 outline-none" required>
-            <button type="submit" class="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black rounded-xl transition active:scale-95 shrink-0">⚡ Auto-Log</button>
+        <form action="/smart-entry" method="POST" class="bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800/70 rounded-2xl p-3 sm:p-4 shadow-xs space-y-1.5">
+            <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                <input type="hidden" name="redirect_to" value="/trader">
+                <span class="text-xs font-black text-emerald-700 dark:text-emerald-300 shrink-0 flex items-center gap-1.5">
+                    <span>🧠</span> <span>1-Line Smart Log:</span>
+                </span>
+                <input id="trader-smart-input" type="text" name="smart_input" autocomplete="off" placeholder='e.g. "sales 4.5k, stock 2k, transport 200" or paste M-Pesa SMS...' class="flex-1 px-3 py-2 bg-gray-50 dark:bg-slate-950 border border-gray-200 dark:border-slate-800 rounded-xl text-xs font-semibold text-gray-900 dark:text-white focus:ring-2 focus:ring-emerald-400 outline-none" required>
+                <button type="button" onclick="startVoiceSmartEntry('trader-smart-input', 'trader-voice-status')" title="Voice-to-Entry Mic" class="px-3 py-2 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-black rounded-xl transition active:scale-95 shrink-0">🎙️</button>
+                <button type="submit" class="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black rounded-xl transition active:scale-95 shrink-0">⚡ Auto-Log</button>
+            </div>
+            <span id="trader-voice-status" class="block text-[11px] font-semibold text-emerald-700 dark:text-emerald-300"></span>
         </form>
+
+        ${trader_daily_quest ? (() => {
+          const traderFaceDown = trader_daily_quest.mode === 'FLEX_RANDOM' && !trader_daily_quest.isRevealedToday;
+          return `
+        <!-- 🎴 Trader Mystery Sales Deck -->
+        <div id="trader-mystery-quest-card" class="bg-gradient-to-r from-indigo-950 via-purple-950/90 to-slate-950 border-2 ${traderFaceDown ? 'border-amber-400/70' : 'border-emerald-500/50'} p-4 sm:p-5 rounded-2xl text-white shadow-xl space-y-3">
+            ${traderFaceDown ? `
+            <div class="flex flex-col md:flex-row justify-between items-start md:items-center gap-3">
+                <div class="space-y-1">
+                    <div class="flex items-center gap-2 flex-wrap">
+                        <span class="px-2.5 py-0.5 rounded-full text-[10px] font-black bg-amber-400 text-slate-950 uppercase tracking-wider">🎴 Soko Mystery Sales Deck</span>
+                        <span class="text-[11px] font-bold text-purple-200">Range: Ksh ${Number(trader_daily_quest.minGrossKes).toLocaleString()}–${Number(trader_daily_quest.maxGrossKes).toLocaleString()}</span>
+                    </div>
+                    <h2 class="text-lg sm:text-2xl font-black text-white">Today's Sales Card is Face-Down — Flip to Reveal!</h2>
+                    <p class="text-xs text-purple-200/90">Protects your Ksh ${Number(trader_config.default_restock_kes).toLocaleString()} Marikiti restock capital while giving each day a fresh, exact-shilling target.</p>
+                </div>
+                <div class="flex flex-wrap items-center gap-2 shrink-0">
+                    <form action="/trader/daily-quest/reroll" method="POST" class="inline">
+                        <input type="hidden" name="action" value="reveal">
+                        <input type="hidden" name="redirect_to" value="/trader">
+                        <button type="submit" class="px-4 py-2.5 rounded-xl bg-gradient-to-r from-amber-400 to-pink-500 hover:from-amber-300 hover:to-pink-400 text-slate-950 font-black text-xs shadow-lg transition active:scale-95">
+                            🎴 Flip Today's Sales Card
+                        </button>
+                    </form>
+                    <form action="/trader/daily-quest/reroll" method="POST" class="inline">
+                        <input type="hidden" name="action" value="toggle_mode">
+                        <input type="hidden" name="redirect_to" value="/trader">
+                        <button type="submit" class="px-3 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-600 text-slate-200 font-bold text-xs transition active:scale-95">
+                            🔒 Fixed
+                        </button>
+                    </form>
+                </div>
+            </div>
+            ` : `
+            <div class="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-3">
+                <div class="space-y-1">
+                    <div class="flex items-center gap-2 flex-wrap">
+                        <span class="text-[11px] font-black uppercase tracking-wider text-amber-300">☀️ Today's Soko Sales Mission (${escapeHtml(trader_daily_quest.today.dayLabel)})</span>
+                        <span class="px-2.5 py-0.5 rounded-full text-[10px] font-black border ${trader_daily_quest.today.tierColorClass}">
+                            ${escapeHtml(trader_daily_quest.today.tierIcon)} ${escapeHtml(trader_daily_quest.today.tierBadge)}
+                        </span>
+                    </div>
+                    <div class="flex items-baseline gap-3 flex-wrap">
+                        <p class="text-2xl sm:text-3xl font-black text-white">
+                            Ksh ${Number(trader_daily_quest.today.grossTargetKes).toLocaleString()}
+                            <span class="text-xs font-bold text-slate-300 uppercase ml-1">Gross Sales</span>
+                        </p>
+                        <span class="text-xs font-bold text-amber-300">Restock Protected: Ksh ${Number(trader_config.default_restock_kes).toLocaleString()}</span>
+                        <span class="text-xs font-bold text-emerald-300">Implied Net Profit: Ksh ${Number(trader_daily_quest.today.netTargetKes).toLocaleString()}</span>
+                    </div>
+                    <p class="text-xs text-purple-200/90">${escapeHtml(trader_daily_quest.today.hypeLine)}</p>
+                </div>
+                <div class="flex flex-wrap items-center gap-2 shrink-0">
+                    ${trader_daily_quest.mode === 'FLEX_RANDOM' ? `
+                    <form action="/trader/daily-quest/reroll" method="POST" class="inline">
+                        <input type="hidden" name="action" value="reroll">
+                        <input type="hidden" name="redirect_to" value="/trader">
+                        <button type="submit" class="px-3.5 py-2 rounded-xl bg-gradient-to-r from-amber-500 to-pink-500 hover:from-amber-400 hover:to-pink-400 text-slate-950 font-black text-xs transition active:scale-95">
+                            🎲 Re-roll
+                        </button>
+                    </form>` : ''}
+                    <form action="/trader/daily-quest/reroll" method="POST" class="inline">
+                        <input type="hidden" name="action" value="toggle_mode">
+                        <input type="hidden" name="redirect_to" value="/trader">
+                        <button type="submit" class="px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-600 text-slate-200 font-bold text-xs transition active:scale-95">
+                            ${trader_daily_quest.mode === 'FLEX_RANDOM' ? '🔒 Fixed' : '🎴 Deck'}
+                        </button>
+                    </form>
+                    <button type="button" onclick="document.getElementById('trader-deck-peek')?.classList.toggle('hidden')" class="px-3 py-2 rounded-xl bg-indigo-900/80 hover:bg-indigo-800 border border-indigo-500/60 text-indigo-200 font-bold text-xs transition active:scale-95">
+                        👀 Week Deck
+                    </button>
+                </div>
+            </div>
+            <div id="trader-deck-peek" class="hidden pt-2 border-t border-purple-800/50 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+                ${(trader_daily_quest.weekDeck || []).map((d: any) => `
+                <div class="p-2.5 rounded-xl border ${d.isToday ? 'bg-purple-900/60 border-amber-400/80' : 'bg-slate-950/75 border-slate-800'} space-y-0.5">
+                    <div class="flex items-center justify-between text-[10px] font-bold">
+                        <span class="${d.isToday ? 'text-amber-300' : 'text-slate-400'} uppercase">${d.isToday ? 'TODAY' : escapeHtml(String(d.dayLabel || '').slice(0, 3))}</span>
+                        <span>${escapeHtml(d.tierIcon)}</span>
+                    </div>
+                    <p class="text-sm font-black text-white">Ksh ${Number(d.grossTargetKes).toLocaleString()}</p>
+                    <p class="text-[9px] text-slate-400">Net ${Number(d.netTargetKes).toLocaleString()}</p>
+                </div>`).join('')}
+            </div>
+            `}
+        </div>`;
+        })() : ''}
 
         <!-- ☀️ Top Soko / Market Briefing Card -->
         <div class="bg-gradient-to-r from-emerald-950 via-teal-950 to-slate-900 border border-emerald-500/50 p-4 sm:p-6 rounded-2xl sm:rounded-3xl text-white shadow-xl space-y-4">
@@ -804,10 +897,45 @@ export function renderTraderDashboard(data: {
             document.getElementById('profile-switcher-modal')?.classList.add('hidden');
         }
 
+        function startVoiceSmartEntry(inputId, statusId) {
+            var inputEl = document.getElementById(inputId);
+            var statusEl = document.getElementById(statusId);
+            var SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+            if (!SpeechRec) {
+                if (statusEl) statusEl.textContent = 'Voice input not supported on this browser.';
+                return;
+            }
+            var rec = new SpeechRec();
+            rec.lang = 'en-KE';
+            rec.interimResults = false;
+            rec.maxAlternatives = 1;
+            if (statusEl) statusEl.textContent = '🎙️ Listening...';
+            rec.onresult = function(event) {
+                var transcript = event.results && event.results[0] && event.results[0][0] ? String(event.results[0][0].transcript || '').trim() : '';
+                if (inputEl && transcript) {
+                    inputEl.value = transcript;
+                    inputEl.focus();
+                    if (statusEl) statusEl.textContent = '✅ Heard: ' + transcript;
+                }
+            };
+            rec.onerror = function() {
+                if (statusEl) statusEl.textContent = '⚠️ Mic unavailable or permission denied.';
+            };
+            rec.onend = function() {
+                setTimeout(function() {
+                    if (statusEl && statusEl.textContent === '🎙️ Listening...') statusEl.textContent = '';
+                }, 1500);
+            };
+            try { rec.start(); } catch (e) {
+                if (statusEl) statusEl.textContent = '⚠️ Could not start microphone.';
+            }
+        }
+
         window.recalcTraderCloseoutPreview = recalcTraderCloseoutPreview;
         window.calcMarginEstimator = calcMarginEstimator;
         window.openProfileModal = openProfileModal;
         window.closeProfileModal = closeProfileModal;
+        window.startVoiceSmartEntry = startVoiceSmartEntry;
         window.toggleDarkMode = toggleDarkMode;
     </script>
 </body>

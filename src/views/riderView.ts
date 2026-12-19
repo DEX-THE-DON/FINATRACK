@@ -8,6 +8,8 @@ export function renderRiderDashboard(data: any): string {
     notifications = [],
     odometer_config = null,
     strict_saver_config = null,
+    daily_quest = null,
+    quest_streak = null,
     flex_schedule = null,
     smart_shift_defaults = null,
     platform_remittance = null,
@@ -152,7 +154,22 @@ export function renderRiderDashboard(data: any): string {
   const lastShiftMetStrict = lastShift ? (lastShiftNet >= lastShiftStrictTarget) : false;
   const lastShiftShortfall = lastShift ? Math.max(0, lastShiftStrictTarget - Math.max(0, lastShiftNet)) : 0;
   const lastShiftOverflow = lastShift ? Math.max(0, lastShiftNet - lastShiftStrictTarget) : 0;
-  const requiredGrossBeforeHome = strictNetFloor + strictFuelAllowance + strictPersonalCap + strictDailyKodi + cumulativeOverdueKes;
+  const baseRequiredGross = strictNetFloor + strictFuelAllowance + strictPersonalCap + strictDailyKodi;
+  const activeTargetMode = daily_quest?.mode || strict_saver_config?.target_mode || 'FLEX_RANDOM';
+  const activeTodayGrossTarget = daily_quest?.today?.grossTargetKes ?? baseRequiredGross;
+  const activeTodayNetTarget = daily_quest?.today?.netTargetKes ?? strictNetFloor;
+  const activeFlexMinKes = daily_quest?.minGrossKes ?? Number(strict_saver_config?.flex_gross_min_kes || 1500);
+  const activeFlexMaxKes = daily_quest?.maxGrossKes ?? Number(strict_saver_config?.flex_gross_max_kes || Math.max(activeFlexMinKes + 400, 2500));
+  const activeFlexStepKes = daily_quest?.stepKes ?? Number(strict_saver_config?.flex_step_kes || 1);
+  const activeFixedExpBudget = strictFuelAllowance + strictPersonalCap + strictDailyKodi;
+  const todayGrossEarned = (rider_logs || [])
+    .filter((l: any) => String(l.date || '').slice(0, 10) === today)
+    .reduce((sum: number, l: any) => sum + Number(l.total_earned || 0), 0);
+  const todayQuestProgressPct = activeTodayGrossTarget > 0
+    ? Math.min(100, Math.round((todayGrossEarned / activeTodayGrossTarget) * 100))
+    : 0;
+  const todayQuestCrushed = todayGrossEarned >= activeTodayGrossTarget && activeTodayGrossTarget > 0;
+  const requiredGrossBeforeHome = activeTodayGrossTarget + cumulativeOverdueKes;
 
   // 🔥 Weekly Extra Hustle & Streak Challenge (Strictly EXTRA Cash Above the Ksh 1,000 Pay Yourself First Floor!)
   const workDaysPerWeek = Math.min(7, Math.max(1, Number(strict_saver_config?.work_days_per_week || 6)));
@@ -1278,6 +1295,9 @@ export function renderRiderDashboard(data: any): string {
         }
 
         var STRICT_NET_FLOOR = ${strictNetFloor};
+        var STRICT_TODAY_NET_TARGET = ${activeTodayNetTarget};
+        var STRICT_TODAY_GROSS_TARGET = ${activeTodayGrossTarget};
+        var STRICT_TARGET_MODE = ${safeJsonForScript(activeTargetMode)};
         var STRICT_FUEL_ALLOWANCE = ${strictFuelAllowance};
         var STRICT_LUNCH_ALLOWANCE = ${strictLunchAllowance};
         var STRICT_AIRTIME_ALLOWANCE = ${strictAirtimeAllowance};
@@ -1338,7 +1358,7 @@ export function renderRiderDashboard(data: any): string {
             STRICT_PERSONAL_CAP = pc;
             STRICT_DAILY_KODI = dk;
             STRICT_SAVE_UNSPENT_LUNCH = sul;
-            var reqGross = nf + fa + pc + dk + STRICT_SHORTFALL;
+            var reqGross = (STRICT_TARGET_MODE === 'FLEX_RANDOM' && STRICT_TODAY_GROSS_TARGET > 0 ? STRICT_TODAY_GROSS_TARGET : (nf + fa + pc + dk)) + STRICT_SHORTFALL;
             var reqEl = document.getElementById('strict_required_gross_display');
             if (reqEl) reqEl.innerText = 'Ksh ' + reqGross.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
             var floorEl = document.getElementById('strict_net_floor_display');
@@ -1364,7 +1384,8 @@ export function renderRiderDashboard(data: any): string {
             var totalExp = fuel + personalSpend;
             var pureNet = Math.max(0, gross - totalExp - unremittedTotal);
             var lunchSaved = STRICT_SAVE_UNSPENT_LUNCH ? Math.max(0, STRICT_LUNCH_ALLOWANCE - food) : 0;
-            var strictTargetToday = STRICT_NET_FLOOR + lunchSaved;
+            var baseTodayNet = (STRICT_TARGET_MODE === 'FLEX_RANDOM' && STRICT_TODAY_NET_TARGET > STRICT_NET_FLOOR) ? STRICT_TODAY_NET_TARGET : STRICT_NET_FLOOR;
+            var strictTargetToday = baseTodayNet + lunchSaved;
             var projectedAccBalance = STRICT_EXPECTED_ACC_BALANCE + Math.max(0, pureNet);
 
             var netVerdictEl = document.getElementById('live-strict-net-verdict');
@@ -3586,13 +3607,286 @@ export function renderRiderDashboard(data: any): string {
                             <option value="BIKE_UPGRADE" ${bonusMission === 'BIKE_UPGRADE' ? 'selected' : ''}>🛠️ 100% Tyre, Spares &amp; Bike Upgrade Pot</option>
                         </select>
                     </div>
-                    <div class="flex gap-2 items-end sm:col-span-2">
+                    <div>
+                        <label class="block text-[11px] font-bold text-purple-300 mb-1">🎲 11. Daily Target Style</label>
+                        <select name="target_mode" class="w-full p-2 bg-slate-900 border border-purple-700 rounded-xl font-bold text-purple-200 text-xs">
+                            <option value="FLEX_RANDOM" ${activeTargetMode === 'FLEX_RANDOM' ? 'selected' : ''}>🎲 Flexible Random Quest (Fun Daily Roll)</option>
+                            <option value="FIXED" ${activeTargetMode === 'FIXED' ? 'selected' : ''}>🔒 Fixed Daily Gross Target</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="block text-[11px] font-bold text-emerald-300 mb-1">📉 12. Min Daily Gross (Ksh)</label>
+                        <input type="number" step="50" min="500" name="flex_gross_min_kes" value="${activeFlexMinKes}" class="w-full p-2 bg-slate-900 border border-emerald-700 rounded-xl font-bold text-emerald-300 text-sm" placeholder="1500">
+                    </div>
+                    <div>
+                        <label class="block text-[11px] font-bold text-amber-300 mb-1">📈 13. Max Daily Gross (Ksh)</label>
+                        <input type="number" step="50" min="500" name="flex_gross_max_kes" value="${activeFlexMaxKes}" class="w-full p-2 bg-slate-900 border border-amber-700 rounded-xl font-bold text-amber-300 text-sm" placeholder="2500">
+                    </div>
+                    <div>
+                        <label class="block text-[11px] font-bold text-cyan-300 mb-1">🪜 14. Random Step Size</label>
+                        <select name="flex_step_kes" class="w-full p-2 bg-slate-900 border border-cyan-700 rounded-xl font-bold text-cyan-200 text-xs">
+                            <option value="1" ${activeFlexStepKes === 1 ? 'selected' : ''}>🔮 Exact Mystery (e.g. 1657, 2346, 1987)</option>
+                            <option value="50" ${activeFlexStepKes === 50 ? 'selected' : ''}>Ksh 50 steps</option>
+                            <option value="100" ${activeFlexStepKes === 100 ? 'selected' : ''}>Ksh 100 steps (e.g. 1500, 1700, 2100)</option>
+                            <option value="200" ${activeFlexStepKes === 200 ? 'selected' : ''}>Ksh 200 steps</option>
+                            <option value="250" ${activeFlexStepKes === 250 ? 'selected' : ''}>Ksh 250 steps</option>
+                            <option value="500" ${activeFlexStepKes === 500 ? 'selected' : ''}>Ksh 500 steps</option>
+                        </select>
+                    </div>
+                    <div class="flex gap-2 items-end sm:col-span-2 lg:col-span-4">
                         <input type="hidden" id="strict_daily_kodi_input" name="daily_kodi_kes" value="${strictDailyKodi}">
                         <button type="submit" class="w-full py-2.5 px-3 bg-emerald-600 hover:bg-emerald-500 text-white font-black rounded-xl text-xs transition shadow-md active:scale-95">
-                            🔒 Lock Strict Floor &amp; Extra Hustle Challenge
+                            🔒 Save Morning Quest Range &amp; Strict Floor Contract
                         </button>
                     </div>
                 </form>
+            </div>
+
+            ${daily_quest ? (() => {
+              const showFaceDown = daily_quest.mode === 'FLEX_RANDOM' && !daily_quest.isRevealedToday && todayGrossEarned <= 0;
+              const altOffer = daily_quest.alternateOffer;
+              const isShaveMode = daily_quest.carryoverMode === 'SHAVE_TOMORROW';
+              return `
+            <!-- 🎴 SMART MYSTERY DECK: BALANCED WEEKLY SHUFFLE + TAP-TO-REVEAL + CHOICE OF 2 + CARRYOVER -->
+            <div id="morning-quest-card" class="p-4 sm:p-5 rounded-2xl bg-gradient-to-r from-indigo-950/95 via-purple-950/85 to-slate-950/95 border-2 ${todayQuestCrushed ? 'border-emerald-400/80 ring-2 ring-emerald-400/20' : showFaceDown ? 'border-amber-400/70 ring-2 ring-amber-400/20' : 'border-purple-500/60'} shadow-lg space-y-3.5">
+                ${showFaceDown ? `
+                <!-- Face-Down Mystery Card Ritual -->
+                <div class="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4">
+                    <div class="flex items-center gap-3.5">
+                        <div class="w-16 h-20 rounded-2xl bg-gradient-to-br from-amber-400 via-pink-500 to-purple-600 p-0.5 shadow-xl shrink-0">
+                            <div class="w-full h-full rounded-2xl bg-slate-950/90 flex flex-col items-center justify-center border border-amber-300/40">
+                                <span class="text-2xl animate-pulse">🎴</span>
+                                <span class="text-[9px] font-black text-amber-300 tracking-wider uppercase mt-0.5">MYSTERY</span>
+                            </div>
+                        </div>
+                        <div class="space-y-1">
+                            <div class="flex items-center gap-2 flex-wrap">
+                                <span class="text-[11px] font-black uppercase tracking-wider text-amber-300">☀️ Good Morning (${escapeHtml(daily_quest.today.dayLabel)})</span>
+                                <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-900/90 text-purple-200 border border-purple-500/40">
+                                    Deck Range: Ksh ${daily_quest.minGrossKes.toLocaleString()}–${daily_quest.maxGrossKes.toLocaleString()}
+                                </span>
+                                <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-900/80 text-cyan-200 border border-cyan-500/30">
+                                    ${workDaysPerWeek}-Card Balanced Week: Ksh ${daily_quest.weeklyDeckTotalKes.toLocaleString()}
+                                </span>
+                            </div>
+                            <h3 class="text-xl sm:text-2xl font-black text-white">Today's Mystery Card is Ready — Tap to Flip!</h3>
+                            <p class="text-xs text-purple-200/90">Gross target includes your Ksh ${activeFixedExpBudget.toLocaleString()} shift expenses budget. Flip to reveal today's card + an optional swap!</p>
+                        </div>
+                    </div>
+                    <div class="flex flex-wrap items-center gap-2 shrink-0 w-full lg:w-auto">
+                        <form action="/rider/daily-quest/reroll" method="POST" class="inline">
+                            <input type="hidden" name="action" value="reveal">
+                            <input type="hidden" name="redirect_to" value="/rider">
+                            <button type="submit" class="px-5 py-2.5 rounded-xl bg-gradient-to-r from-amber-400 via-orange-400 to-pink-500 hover:from-amber-300 hover:to-pink-400 text-slate-950 font-black text-sm transition active:scale-95 shadow-lg flex items-center gap-2">
+                                <span>🎴 Flip Today's Quest</span>
+                            </button>
+                        </form>
+                        <form action="/rider/daily-quest/reroll" method="POST" class="inline">
+                            <input type="hidden" name="action" value="toggle_mode">
+                            <input type="hidden" name="redirect_to" value="/rider">
+                            <button type="submit" class="px-3 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-600 text-slate-200 font-bold text-xs transition active:scale-95">
+                                🔒 Switch to Fixed
+                            </button>
+                        </form>
+                    </div>
+                </div>
+                ` : `
+                <!-- Revealed Card State -->
+                <div class="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-3">
+                    <div class="space-y-1.5">
+                        <div class="flex items-center gap-2 flex-wrap">
+                            <span class="text-[11px] font-black uppercase tracking-wider text-amber-300">☀️ Today's Mission (${escapeHtml(daily_quest.today.dayLabel)})</span>
+                            <span class="px-2.5 py-0.5 rounded-full text-[10px] font-black border ${daily_quest.today.tierColorClass}">
+                                ${escapeHtml(daily_quest.today.tierIcon)} ${escapeHtml(daily_quest.today.tierBadge)}
+                            </span>
+                            ${daily_quest.mode === 'FLEX_RANDOM' ? `
+                            <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-900/90 text-slate-300 border border-slate-700">
+                                🎴 Range: Ksh ${daily_quest.minGrossKes.toLocaleString()}–${daily_quest.maxGrossKes.toLocaleString()}
+                            </span>` : ''}
+                            ${daily_quest.carryoverDiscountKes > 0 ? `
+                            <span class="px-2.5 py-0.5 rounded-full text-[10px] font-black bg-cyan-500/25 text-cyan-200 border border-cyan-400/50">
+                                🛋️ -Ksh ${daily_quest.carryoverDiscountKes.toLocaleString()} earned from yesterday!
+                            </span>` : ''}
+                            ${todayQuestCrushed ? `
+                            <span class="px-2.5 py-0.5 rounded-full text-[10px] font-black bg-emerald-500 text-slate-950 animate-pulse">
+                                🎉 QUEST CRUSHED!
+                            </span>` : ''}
+                        </div>
+                        <div class="flex items-baseline gap-3 flex-wrap">
+                            <p class="text-3xl sm:text-4xl font-black tracking-tight text-white">
+                                Ksh ${activeTodayGrossTarget.toLocaleString()}
+                                <span class="text-xs font-bold text-slate-400 uppercase tracking-wider ml-1">Gross</span>
+                            </p>
+                            <span class="text-xs font-bold text-emerald-300">
+                                Pure Net: Ksh ${activeTodayNetTarget.toLocaleString()} (after Ksh ${activeFixedExpBudget.toLocaleString()} exp)
+                            </span>
+                        </div>
+                        <p class="text-xs text-purple-200/90 font-medium">${escapeHtml(daily_quest.today.hypeLine)}</p>
+                    </div>
+
+                    <div class="flex flex-wrap items-center gap-2 shrink-0 w-full lg:w-auto">
+                        ${daily_quest.mode === 'FLEX_RANDOM' ? `
+                        <form action="/rider/daily-quest/reroll" method="POST" class="inline">
+                            <input type="hidden" name="action" value="reroll">
+                            <input type="hidden" name="redirect_to" value="/rider">
+                            <button type="submit" class="px-3.5 py-2 rounded-xl bg-gradient-to-r from-amber-500 to-pink-500 hover:from-amber-400 hover:to-pink-400 text-slate-950 font-black text-xs transition active:scale-95 shadow-md flex items-center gap-1.5">
+                                <span>🎲 Re-roll Today</span>
+                            </button>
+                        </form>
+                        <form action="/rider/daily-quest/reroll" method="POST" class="inline">
+                            <input type="hidden" name="action" value="toggle_carryover">
+                            <input type="hidden" name="redirect_to" value="/rider">
+                            <button type="submit" title="Choose what extra earnings above today's card do tomorrow" class="px-3 py-2 rounded-xl ${isShaveMode ? 'bg-cyan-900/80 border-cyan-400/60 text-cyan-200' : 'bg-emerald-950/70 border-emerald-500/40 text-emerald-200'} border font-bold text-xs transition active:scale-95">
+                                ${isShaveMode ? '🛋️ Extra → Shave Tomorrow' : '📈 Extra → Savings'}
+                            </button>
+                        </form>
+                        ` : ''}
+                        <form action="/rider/daily-quest/reroll" method="POST" class="inline">
+                            <input type="hidden" name="action" value="toggle_mode">
+                            <input type="hidden" name="redirect_to" value="/rider">
+                            <button type="submit" class="px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-600 text-slate-200 font-bold text-xs transition active:scale-95">
+                                ${daily_quest.mode === 'FLEX_RANDOM' ? '🔒 Fixed Mode' : '🎴 Mystery Deck'}
+                            </button>
+                        </form>
+                        <button type="button" onclick="document.getElementById('morning-quest-peek-strip')?.classList.toggle('hidden')" class="px-3 py-2 rounded-xl bg-indigo-900/80 hover:bg-indigo-800 border border-indigo-500/60 text-indigo-200 font-bold text-xs transition active:scale-95">
+                            👀 Peek Weekly Deck
+                        </button>
+                    </div>
+                </div>
+
+                ${altOffer ? `
+                <!-- Choice of 2 Morning Card Swap (Trades inside this week's deck so weekly total stays intact!) -->
+                <div class="p-3 rounded-xl bg-slate-950/75 border ${altOffer.offerType === 'BOSS_PUSH' ? 'border-amber-500/40' : 'border-emerald-500/40'} flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2 text-xs">
+                    <div class="flex items-center gap-2 flex-wrap">
+                        <span class="px-2 py-0.5 rounded-full text-[10px] font-black ${altOffer.offerType === 'BOSS_PUSH' ? 'bg-amber-500/20 text-amber-300 border border-amber-400/40' : 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/40'}">
+                            ${altOffer.offerType === 'BOSS_PUSH' ? '🔥 Optional Boss Card' : '🌿 Optional Chill Swap'}
+                        </span>
+                        <span class="text-slate-200 font-semibold">
+                            Want to swap today for <strong class="text-white">Ksh ${Number(altOffer.grossTargetKes).toLocaleString()}</strong> (Net Ksh ${Number(altOffer.netTargetKes).toLocaleString()})?
+                            <span class="text-slate-400">${escapeHtml(altOffer.offerLabel)}${daily_quest.swapsUsedThisWeek > 0 ? ` • ${daily_quest.swapsUsedThisWeek} swap${daily_quest.swapsUsedThisWeek === 1 ? '' : 's'} this week` : ''}</span>
+                        </span>
+                    </div>
+                    <form action="/rider/daily-quest/reroll" method="POST" class="shrink-0">
+                        <input type="hidden" name="action" value="accept_alt">
+                        <input type="hidden" name="alt_gross" value="${Number(altOffer.grossTargetKes)}">
+                        <input type="hidden" name="redirect_to" value="/rider">
+                        <button type="submit" class="px-3 py-1.5 rounded-lg ${altOffer.offerType === 'BOSS_PUSH' ? 'bg-amber-500 hover:bg-amber-400 text-slate-950' : 'bg-emerald-500 hover:bg-emerald-400 text-slate-950'} font-black text-[11px] transition active:scale-95">
+                            ${altOffer.offerType === 'BOSS_PUSH' ? `🔥 Take Ksh ${Number(altOffer.grossTargetKes).toLocaleString()}` : `🌿 Swap to Ksh ${Number(altOffer.grossTargetKes).toLocaleString()}`}
+                        </button>
+                    </form>
+                </div>
+                ` : ''}
+
+                <!-- Live Today Quest Progress Bar -->
+                <div class="space-y-1">
+                    <div class="flex justify-between items-center text-[11px] font-bold">
+                        <span class="text-slate-300">Today Earned: <strong class="text-white">Ksh ${todayGrossEarned.toLocaleString()}</strong> / Ksh ${activeTodayGrossTarget.toLocaleString()}</span>
+                        <span class="${todayQuestCrushed ? 'text-emerald-400 font-black' : 'text-cyan-300'}">${todayQuestProgressPct}% • Deck Total: Ksh ${daily_quest.weeklyDeckTotalKes.toLocaleString()}/wk</span>
+                    </div>
+                    <div class="w-full h-2.5 bg-slate-900/90 rounded-full overflow-hidden border border-slate-800">
+                        <div class="h-full rounded-full transition-all duration-500 ${todayQuestCrushed ? 'bg-gradient-to-r from-emerald-400 to-teal-300' : 'bg-gradient-to-r from-purple-500 via-cyan-400 to-emerald-400'}" style="width: ${todayQuestProgressPct}%"></div>
+                    </div>
+                </div>
+
+                <!-- Collapsible Balanced Weekly Deck & Next 3 Days Preview -->
+                <div id="morning-quest-peek-strip" class="hidden pt-2 border-t border-purple-800/50 space-y-2.5">
+                    <div class="flex items-center justify-between text-[10px] text-purple-200 font-bold uppercase tracking-wider flex-wrap gap-1">
+                        <span>🃏 This Week's Balanced Deck (${daily_quest.weekDeck.length} cards • Demand-weighted • No back-to-back repeats)</span>
+                        <span>Sum: Ksh ${daily_quest.weeklyDeckTotalKes.toLocaleString()} • Step: ${daily_quest.stepKes === 1 ? '🔮 Exact Mystery' : 'Ksh ' + daily_quest.stepKes}</span>
+                    </div>
+                    <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+                        ${daily_quest.weekDeck.map((d: any) => `
+                        <div class="p-2.5 rounded-xl border ${d.isToday ? 'bg-purple-900/60 border-amber-400/80 ring-1 ring-amber-400/30' : d.isPast ? 'bg-slate-950/40 border-slate-800/70 opacity-65' : 'bg-slate-950/75 border-slate-800'} space-y-0.5">
+                            <div class="flex items-center justify-between text-[10px] font-bold">
+                                <span class="${d.isToday ? 'text-amber-300' : 'text-slate-400'} uppercase">${d.isToday ? 'TODAY' : escapeHtml(d.dayLabel.slice(0, 3))}</span>
+                                <span>${escapeHtml(d.tierIcon)}</span>
+                            </div>
+                            <p class="text-sm font-black text-white">Ksh ${Number(d.grossTargetKes).toLocaleString()}</p>
+                            <p class="text-[9px] text-slate-400 truncate">Net ${Number(d.netTargetKes).toLocaleString()} • ${escapeHtml(d.tierBadge)}</p>
+                        </div>`).join('')}
+                    </div>
+                </div>
+                `}
+
+                <!-- 🏆 Persistent Streak, Weekly Mystery Chest & Nudges Bar -->
+                <div class="pt-3 border-t border-purple-800/40 flex flex-col lg:flex-row justify-between items-start lg:items-center gap-2.5">
+                    ${quest_streak ? `
+                    <div id="quest-streak-chest-strip" class="flex flex-wrap items-center gap-2 text-[11px] font-bold">
+                        <span class="px-2.5 py-1 rounded-xl bg-amber-500/20 text-amber-200 border border-amber-400/50">
+                            🔥 ${Number(quest_streak.currentStreakDays || 0)}d Streak${quest_streak.bonusCreditsEarned > 0 ? ` • +${Number(quest_streak.bonusCreditsEarned)} Boss/Jackpot` : ''}
+                        </span>
+                        ${quest_streak.frozenRestDaysCount > 0 ? `
+                        <span class="px-2.5 py-1 rounded-xl bg-sky-500/20 text-sky-200 border border-sky-400/40">
+                            ❄️ ${Number(quest_streak.frozenRestDaysCount)} rest frozen
+                        </span>` : ''}
+                        <span class="px-2.5 py-1 rounded-xl border ${quest_streak.chestColorClass}">
+                            ${escapeHtml(quest_streak.chestIcon)} ${escapeHtml(quest_streak.chestLabel)} (${Number(quest_streak.cardsHitThisWeek || 0)}/${Number(quest_streak.totalDeckCards || 6)} cards)
+                        </span>
+                        ${quest_streak.guiltFreeTreatKes > 0 ? `
+                        <span class="px-2.5 py-1 rounded-xl bg-emerald-500/20 text-emerald-200 border border-emerald-400/50">
+                            🍗 Guilt-Free Treat Unlocked: Ksh ${Number(quest_streak.guiltFreeTreatKes).toLocaleString()}
+                        </span>
+                        <span class="px-2.5 py-1 rounded-xl bg-indigo-500/20 text-indigo-200 border border-indigo-400/40">
+                            🏦 Wealth Lock: Ksh ${Number(quest_streak.wealthLockKes).toLocaleString()}
+                        </span>` : `
+                        <span class="text-purple-200/80 font-semibold">
+                            Hit ${Math.max(0, 2 - Number(quest_streak.cardsHitThisWeek || 0))} more card${(2 - Number(quest_streak.cardsHitThisWeek || 0)) === 1 ? '' : 's'} to unlock Bronze Chest &amp; 15% treat!
+                        </span>`}
+                    </div>` : `<div></div>`}
+                    <button type="button" id="quest-nudge-btn" onclick="toggleQuestNudges()" class="px-3 py-1.5 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-purple-500/40 text-purple-200 text-[11px] font-bold transition active:scale-95 shrink-0">
+                        🔔 Nudges: Off
+                    </button>
+                </div>
+            </div>
+            `;
+            })() : ''}
+
+            <!-- 🛵 LIVE ON-ROAD SHIFT MODE (Glove-Friendly Quick Tap Counter) -->
+            <div id="live-shift-card" class="p-4 sm:p-5 rounded-2xl bg-slate-950/90 border border-cyan-500/50 shadow-lg space-y-3">
+                <div class="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2.5">
+                    <div class="flex items-center gap-2.5 flex-wrap">
+                        <span id="live-shift-status-pill" class="px-2.5 py-0.5 rounded-full text-[10px] font-black bg-slate-800 text-slate-300 border border-slate-600 uppercase tracking-wider">⚪ Standby</span>
+                        <h3 class="text-sm sm:text-base font-black text-white">🛵 Live On-Road Shift Mode</h3>
+                        <span id="live-shift-timer" class="font-mono text-xs font-black px-2 py-0.5 rounded-lg bg-slate-900 text-cyan-300 border border-cyan-700/60">00:00</span>
+                    </div>
+                    <div class="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+                        <button type="button" id="live-shift-start-btn" onclick="startLiveShift()" class="flex-1 sm:flex-none px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-black transition active:scale-95 shadow-sm">
+                            ▶️ Start Shift
+                        </button>
+                        <button type="button" id="live-shift-end-btn" onclick="endLiveShift()" class="flex-1 sm:flex-none px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black transition active:scale-95 shadow-sm">
+                            🏁 End Shift &amp; Fill Form
+                        </button>
+                    </div>
+                </div>
+
+                <div class="grid grid-cols-2 lg:grid-cols-4 gap-2 text-xs">
+                    <div class="p-2.5 rounded-xl bg-slate-900/90 border border-emerald-500/30">
+                        <span class="text-[10px] text-emerald-300 font-bold uppercase block">Gross Earned</span>
+                        <span id="live-shift-gross" class="text-lg font-black text-white">Ksh 0</span>
+                    </div>
+                    <div class="p-2.5 rounded-xl bg-slate-900/90 border border-rose-500/30">
+                        <span class="text-[10px] text-rose-300 font-bold uppercase block">Fuel / Food / Air</span>
+                        <span id="live-shift-exp" class="text-lg font-black text-rose-300">Ksh 0</span>
+                    </div>
+                    <div class="p-2.5 rounded-xl bg-slate-900/90 border border-amber-500/30">
+                        <span class="text-[10px] text-amber-300 font-bold uppercase block">Left to Crush Card</span>
+                        <span id="live-shift-remaining" class="text-lg font-black text-amber-300">Ksh ${activeTodayGrossTarget.toLocaleString()}</span>
+                    </div>
+                    <div class="p-2.5 rounded-xl bg-slate-900/90 border border-cyan-500/30">
+                        <span class="text-[10px] text-cyan-300 font-bold uppercase block">Pace &amp; Trips (<span id="live-shift-trips">0</span>)</span>
+                        <span id="live-shift-pace" class="text-sm font-black text-cyan-200">Tap Start to track</span>
+                    </div>
+                </div>
+
+                <div class="flex flex-wrap gap-2">
+                    <button type="button" onclick="tapLiveShift('gross', 200)" class="px-3.5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black active:scale-95 transition">+200</button>
+                    <button type="button" onclick="tapLiveShift('gross', 500)" class="px-3.5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black active:scale-95 transition">+500</button>
+                    <button type="button" onclick="tapLiveShift('gross', 1000)" class="px-3.5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-black active:scale-95 transition">+1000</button>
+                    <button type="button" onclick="tapLiveShift('fuel', 500)" class="px-3 py-2.5 rounded-xl bg-amber-900/80 hover:bg-amber-800 border border-amber-500/50 text-amber-200 text-xs font-black active:scale-95 transition">-Fuel 500</button>
+                    <button type="button" onclick="tapLiveShift('food', 150)" class="px-3 py-2.5 rounded-xl bg-rose-950/80 hover:bg-rose-900 border border-rose-500/50 text-rose-200 text-xs font-black active:scale-95 transition">-Lunch 150</button>
+                    <button type="button" onclick="tapLiveShift('airtime', 50)" class="px-3 py-2.5 rounded-xl bg-rose-950/80 hover:bg-rose-900 border border-rose-500/50 text-rose-200 text-xs font-black active:scale-95 transition">-Airtime 50</button>
+                    <button type="button" onclick="undoLiveShiftTap()" class="px-3 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 text-xs font-bold active:scale-95 transition">↺ Undo</button>
+                </div>
             </div>
 
             <!-- 🎉 LIVE CONGRATS vs 💪 LET'S CATCH UP (OVERDUE) & EXPECTED ACCOUNT BALANCE BANNER -->
@@ -4625,13 +4919,20 @@ export function renderRiderDashboard(data: any): string {
                 </div>
 
                 <!-- 1-Line Roadside Quick-Log -->
-                <form action="/smart-entry" method="POST" class="flex flex-col sm:flex-row gap-2 pt-2 border-t border-indigo-200/70 dark:border-indigo-800/50">
+                <form id="rider-smart-entry-form" action="/smart-entry" method="POST" class="flex flex-col sm:flex-row gap-2 pt-2 border-t border-indigo-200/70 dark:border-indigo-800/50">
                     <input type="hidden" name="redirect_to" value="/rider">
-                    <input type="text" name="smart_input" autocomplete="off" placeholder='⚡ 2-Sec Roadside Log: e.g. "puncture 200", "fuel 500 cash", "private errand 800" or paste M-Pesa SMS...' class="flex-1 px-3 py-2 bg-white dark:bg-slate-950 border border-indigo-200 dark:border-indigo-800 rounded-xl text-xs font-semibold text-gray-900 dark:text-white placeholder-gray-400 outline-none focus:ring-2 focus:ring-cyan-400" required>
+                    <input id="rider-smart-input" type="text" name="smart_input" autocomplete="off" placeholder='⚡ 2-Sec Roadside Log: e.g. "puncture 200", "fuel 500 cash", "private errand 800" or paste M-Pesa SMS...' class="flex-1 px-3 py-2 bg-white dark:bg-slate-950 border border-indigo-200 dark:border-indigo-800 rounded-xl text-xs font-semibold text-gray-900 dark:text-white placeholder-gray-400 outline-none focus:ring-2 focus:ring-cyan-400" required>
+                    <button type="button" onclick="startVoiceSmartEntry('rider-smart-input', 'rider-voice-status')" title="Voice-to-Entry Mic" class="px-3 py-2 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-black rounded-xl shadow-xs transition active:scale-95 shrink-0">
+                        🎙️
+                    </button>
                     <button type="submit" class="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black rounded-xl shadow-xs transition active:scale-95 shrink-0">
                         ⚡ Quick Log
                     </button>
                 </form>
+                <div class="flex items-center justify-between gap-2 text-[11px]">
+                    <span id="rider-voice-status" class="text-indigo-700 dark:text-indigo-300 font-semibold"></span>
+                </div>
+                <div id="rider-offline-queue-banner" class="hidden p-2.5 rounded-xl bg-amber-100 dark:bg-amber-950/60 border border-amber-400/60 text-amber-800 dark:text-amber-200 text-xs font-bold"></div>
             </div>
             <script>
             function smartAutoFillRiderShift() {
@@ -6479,115 +6780,6 @@ export function renderRiderDashboard(data: any): string {
                 <div class="flex items-center gap-1.5 shrink-0">
                     <a id="glovebox-download-btn" href="#" download="document.jpg" class="px-3 py-1.5 rounded-xl bg-indigo-50 dark:bg-indigo-950/70 hover:bg-indigo-100 text-indigo-700 dark:text-indigo-300 text-xs font-bold transition flex items-center gap-1 active:scale-95 border border-indigo-200 dark:border-indigo-800">
                         <span>📥 Download</span>
-                    </a>
-                    <button type="button" id="glovebox-delete-scan-btn" class="p-1.5 rounded-xl text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950 text-xs transition" title="Remove Scan">
-                        🗑️
-                    </button>
-                    <button type="button" onclick="document.getElementById('doc-glovebox-modal')?.classList.add('hidden')" class="w-8 h-8 rounded-full bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 dark:hover:bg-gray-700 flex items-center justify-center text-gray-500 hover:text-gray-900 dark:hover:text-white text-sm transition">✕</button>
-                </div>
-            </div>
-
-            <div id="glovebox-modal-viewer" class="w-full">
-                <!-- Injected dynamically by showGloveboxModal -->
-            </div>
-
-            <div class="flex justify-between items-center pt-2 border-t dark:border-gray-800 text-xs text-gray-500">
-                <span>Finatrack Roadside Digital Glovebox 🇰🇪</span>
-                <button type="button" onclick="document.getElementById('doc-glovebox-modal')?.classList.add('hidden')" class="px-4 py-2 bg-gray-100 dark:bg-gray-800 text-gray-800 dark:text-gray-200 font-bold rounded-xl active:scale-95">
-                    Close Viewer
-                </button>
-            </div>
-        </div>
-    </div>
-
-    <!-- 📷 Live Camera Capture Modal (Works on Laptop/PC Webcam & Phone Front/Rear Camera) -->
-    <div id="doc-live-camera-modal" class="hidden fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-md p-3 sm:p-5 overflow-y-auto">
-        <div class="bg-white dark:bg-gray-900 rounded-3xl p-5 sm:p-6 max-w-lg w-full shadow-2xl border border-amber-300 dark:border-amber-800 space-y-4 my-auto">
-            <div class="flex justify-between items-center border-b dark:border-gray-800 pb-3">
-                <div class="flex items-center space-x-2.5 min-w-0">
-                    <span class="w-9 h-9 rounded-xl bg-amber-100 dark:bg-amber-950 text-amber-600 dark:text-amber-400 flex items-center justify-center text-xl shrink-0">📷</span>
-                    <div class="min-w-0">
-                        <h3 class="font-extrabold text-gray-900 dark:text-white text-sm sm:text-base">Document Camera Scanner</h3>
-                        <p id="doc-live-camera-subtitle" class="text-[11px] text-gray-500 dark:text-gray-400 truncate">Position your document clearly in the frame</p>
-                    </div>
-                </div>
-                <button type="button" onclick="closeDocCameraModal()" class="w-8 h-8 rounded-full bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 dark:hover:bg-gray-700 flex items-center justify-center text-gray-500 hover:text-gray-900 dark:hover:text-white text-sm">✕</button>
-            </div>
-
-            <!-- 🪪 Front Side vs 🔄 Back Side Selector Pill -->
-            <div class="flex items-center gap-1.5 p-1 bg-gray-100 dark:bg-gray-800 rounded-2xl border border-gray-200 dark:border-gray-700">
-                <button type="button" id="cam-side-btn-front" onclick="setCameraModalSide('front')" class="flex-1 py-1.5 px-3 rounded-xl text-xs font-black bg-amber-600 text-white shadow-xs transition cursor-pointer">
-                    🪪 Front Side (Details / ID #)
-                </button>
-                <button type="button" id="cam-side-btn-back" onclick="setCameraModalSide('back')" class="flex-1 py-1.5 px-3 rounded-xl text-xs font-bold text-gray-600 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-700 transition cursor-pointer">
-                    🔄 Back Side (Expiry Dates / DL Classes)
-                </button>
-            </div>
-
-            <!-- Live Video Viewfinder -->
-            <div class="relative w-full bg-slate-950 rounded-2xl overflow-hidden border-2 border-amber-400/70 dark:border-amber-700 aspect-4/3 flex items-center justify-center">
-                <video id="doc-live-camera-video" autoplay playsinline muted class="w-full h-full object-cover"></video>
-                <div class="pointer-events-none absolute inset-4 border-2 border-dashed border-amber-400/50 rounded-xl"></div>
-                <button type="button" onclick="flipDocCamera()" class="absolute top-3 right-3 px-3 py-1.5 rounded-xl bg-black/70 hover:bg-black text-white text-xs font-bold backdrop-blur-xs border border-white/20 flex items-center gap-1 active:scale-95 cursor-pointer">
-                    <span>🔄 Flip Camera</span>
-                </button>
-            </div>
-
-            <div id="doc-live-camera-status" class="hidden p-3 rounded-xl bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200 text-xs"></div>
-
-            <!-- Camera Action Buttons + Direct Device Fallback -->
-            <div class="flex flex-col sm:flex-row items-center justify-between gap-2.5 pt-1">
-                <button type="button" id="doc-live-camera-snap-btn" onclick="captureLiveCameraFrame()" class="w-full sm:flex-1 py-3 bg-gradient-to-r from-amber-600 to-orange-600 hover:from-amber-500 hover:to-orange-500 text-white font-black rounded-xl text-xs sm:text-sm shadow-md transition active:scale-95 flex items-center justify-center gap-1.5 cursor-pointer">
-                    <span>📸 Snap Photo Now</span>
-                </button>
-                <label class="w-full sm:w-auto px-4 py-3 bg-indigo-600 hover:bg-indigo-500 text-white font-bold rounded-xl text-xs transition shadow-xs flex items-center justify-center gap-1.5 active:scale-95 cursor-pointer">
-                    <span>📱 Select / Capture Photo from Device</span>
-                    <input type="file" accept="image/*,application/pdf" capture="environment" class="sr-only" onchange="handleModalFallbackFileInput(this)">
-                </label>
-                <button type="button" onclick="closeDocCameraModal()" class="w-full sm:w-auto px-4 py-3 bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-300 font-bold rounded-xl text-xs">
-                    Cancel
-                </button>
-            </div>
-        </div>
-    </div>
-
-    <!-- Mobile PWA Install Floating Banner -->
-    <div id="pwa-bottom-banner" class="pwa-install-trigger hidden fixed bottom-4 left-4 right-4 sm:left-auto sm:right-6 sm:max-w-sm z-50 bg-gray-900/95 dark:bg-gray-800/95 backdrop-blur-md text-white p-4 rounded-2xl shadow-2xl border border-gray-700/60 flex items-center justify-between gap-3 transition-all duration-300">
-        <div class="flex items-center space-x-3">
-            <div class="w-10 h-10 rounded-xl bg-gradient-to-tr from-blue-600 to-indigo-600 flex items-center justify-center text-xl shadow-inner">
-                🛵
-            </div>
-            <div>
-                <p class="text-xs font-bold text-white">Install Finatrack App</p>
-                <p class="text-[11px] text-gray-300">Fast 1-tap shift logging & offline</p>
-            </div>
-        </div>
-        <div class="flex items-center space-x-2">
-            <button onclick="triggerAppInstall()" class="px-3 py-1.5 bg-blue-500 hover:bg-blue-400 text-white font-black text-xs rounded-xl shadow-xs transition">
-                Install
-            </button>
-            <button onclick="document.getElementById('pwa-bottom-banner').remove()" class="p-1 text-gray-400 hover:text-gray-200 text-sm">
-                ✕
-            </button>
-        </div>
-    </div>
-
-    <!-- iOS Add to Home Screen Instructions Modal -->
-    <div id="ios-install-modal" class="hidden fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-xs p-4">
-        <div class="bg-white dark:bg-gray-900 rounded-3xl p-6 max-w-md w-full shadow-2xl border border-gray-100 dark:border-gray-800 space-y-4">
-            <div class="flex justify-between items-center">
-                <div class="flex items-center space-x-2">
-                    <span class="text-2xl">📱</span>
-                    <h3 class="font-bold text-gray-900 dark:text-white">Install on iPhone / iPad</h3>
-                </div>
-                <button onclick="document.getElementById('ios-install-modal').classList.add('hidden')" class="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200">✕</button>
-            </div>
-            <div class="space-y-3 text-xs text-gray-600 dark:text-gray-300">
-                <div class="flex items-start space-x-3 bg-gray-50 dark:bg-gray-800/60 p-3 rounded-xl">
-                    <span class="text-base font-bold text-blue-600">1</span>
-                    <p>Tap the <strong>Share</strong> button <span class="text-base">⎋</span> at the bottom of Safari.</p>
-                </div>
-                <div class="flex items-start space-x-3 bg-gray-50 dark:bg-gray-800/60 p-3 rounded-xl">
                     <span class="text-base font-bold text-blue-600">2</span>
                     <p>Scroll down and tap <strong>"Add to Home Screen" ➕</strong>.</p>
                 </div>
@@ -7079,6 +7271,384 @@ export function renderRiderDashboard(data: any): string {
                 dropdown.classList.add('hidden');
             }
         });
+
+        // ------------------------------------------------------------------
+        // 🛵 LIVE ON-ROAD SHIFT MODE (localStorage: finatrack_live_shift_v1)
+        // ------------------------------------------------------------------
+        var LIVE_SHIFT_KEY = 'finatrack_live_shift_v1';
+        var liveShiftTimerInterval = null;
+
+        function loadLiveShift() {
+            try {
+                var raw = localStorage.getItem(LIVE_SHIFT_KEY);
+                if (raw) {
+                    var parsed = JSON.parse(raw);
+                    if (parsed && typeof parsed === 'object') return parsed;
+                }
+            } catch (e) {}
+            return { active: false, startTs: 0, startTime: '', gross: 0, fuel: 0, food: 0, airtime: 0, trips: 0, history: [] };
+        }
+
+        function saveLiveShift(state) {
+            try { localStorage.setItem(LIVE_SHIFT_KEY, JSON.stringify(state)); } catch (e) {}
+        }
+
+        function fmtHHMM(dateObj) {
+            var hh = String(dateObj.getHours()).padStart(2, '0');
+            var mm = String(dateObj.getMinutes()).padStart(2, '0');
+            return hh + ':' + mm;
+        }
+
+        function renderLiveShift() {
+            var s = loadLiveShift();
+            var pill = document.getElementById('live-shift-status-pill');
+            var timerEl = document.getElementById('live-shift-timer');
+            var grossEl = document.getElementById('live-shift-gross');
+            var expEl = document.getElementById('live-shift-exp');
+            var remEl = document.getElementById('live-shift-remaining');
+            var tripsEl = document.getElementById('live-shift-trips');
+            var paceEl = document.getElementById('live-shift-pace');
+
+            var totalExp = (Number(s.fuel) || 0) + (Number(s.food) || 0) + (Number(s.airtime) || 0);
+            var target = Number(typeof STRICT_TODAY_GROSS_TARGET !== 'undefined' ? STRICT_TODAY_GROSS_TARGET : 0) || 1700;
+            var remaining = target - (Number(s.gross) || 0);
+
+            if (grossEl) grossEl.textContent = 'Ksh ' + (Number(s.gross) || 0).toLocaleString();
+            if (expEl) expEl.textContent = 'Ksh ' + totalExp.toLocaleString();
+            if (tripsEl) tripsEl.textContent = String(Number(s.trips) || 0);
+
+            if (remEl) {
+                if (remaining <= 0) {
+                    remEl.textContent = '🎉 CARD CRUSHED!';
+                    remEl.className = 'text-sm sm:text-base font-black text-emerald-400';
+                } else {
+                    remEl.textContent = 'Ksh ' + remaining.toLocaleString();
+                    remEl.className = 'text-lg font-black text-amber-300';
+                }
+            }
+
+            if (pill) {
+                if (s.active) {
+                    pill.className = 'px-2.5 py-0.5 rounded-full text-[10px] font-black bg-emerald-500/20 text-emerald-300 border border-emerald-400/50 uppercase tracking-wider animate-pulse';
+                    pill.textContent = '🟢 Shift Live';
+                } else {
+                    pill.className = 'px-2.5 py-0.5 rounded-full text-[10px] font-black bg-slate-800 text-slate-300 border border-slate-600 uppercase tracking-wider';
+                    pill.textContent = '⚪ Standby';
+                }
+            }
+
+            if (s.active && s.startTs > 0) {
+                var elapsedMs = Math.max(1000, Date.now() - s.startTs);
+                var elapsedMins = Math.floor(elapsedMs / 60000);
+                var hrs = Math.floor(elapsedMins / 60);
+                var mins = elapsedMins % 60;
+                if (timerEl) timerEl.textContent = String(hrs).padStart(2, '0') + ':' + String(mins).padStart(2, '0');
+                var elapsedHours = Math.max(1 / 60, elapsedMs / 3600000);
+                var ratePerHr = Math.round((Number(s.gross) || 0) / elapsedHours);
+                if (paceEl) {
+                    if (remaining <= 0) {
+                        paceEl.textContent = 'Ksh ' + ratePerHr.toLocaleString() + '/hr • Done!';
+                    } else if (ratePerHr > 0) {
+                        var etaHrs = (remaining / ratePerHr).toFixed(1);
+                        paceEl.textContent = 'Ksh ' + ratePerHr.toLocaleString() + '/hr • ETA ' + etaHrs + 'h';
+                    } else {
+                        paceEl.textContent = 'Started ' + (s.startTime || '') + ' • Tap +200';
+                    }
+                }
+            } else {
+                if (timerEl) timerEl.textContent = '00:00';
+                if (paceEl) paceEl.textContent = (Number(s.gross) || 0) > 0 ? 'Paused — Ready to Fill Form' : 'Tap Start to track';
+            }
+        }
+
+        function startLiveShift() {
+            var s = loadLiveShift();
+            if (!s.active) {
+                var now = new Date();
+                s.active = true;
+                s.startTs = s.startTs || now.getTime();
+                s.startTime = s.startTime || fmtHHMM(now);
+                saveLiveShift(s);
+            }
+            if (!liveShiftTimerInterval) {
+                liveShiftTimerInterval = setInterval(renderLiveShift, 15000);
+            }
+            renderLiveShift();
+        }
+
+        function tapLiveShift(field, amount) {
+            var s = loadLiveShift();
+            if (!s.active) {
+                var now = new Date();
+                s.active = true;
+                s.startTs = now.getTime();
+                s.startTime = fmtHHMM(now);
+            }
+            var amt = Number(amount) || 0;
+            if (!Array.isArray(s.history)) s.history = [];
+            s.gross = Number(s.gross) || 0;
+            s.fuel = Number(s.fuel) || 0;
+            s.food = Number(s.food) || 0;
+            s.airtime = Number(s.airtime) || 0;
+            s.trips = Number(s.trips) || 0;
+
+            if (field === 'gross') {
+                s.gross += amt;
+                s.trips += 1;
+            } else if (field === 'fuel') {
+                s.fuel += amt;
+            } else if (field === 'food') {
+                s.food += amt;
+            } else if (field === 'airtime') {
+                s.airtime += amt;
+            }
+            s.history.push({ field: field, amount: amt });
+            if (s.history.length > 60) s.history.shift();
+            saveLiveShift(s);
+            renderLiveShift();
+        }
+
+        function undoLiveShiftTap() {
+            var s = loadLiveShift();
+            if (!Array.isArray(s.history) || s.history.length === 0) return;
+            var last = s.history.pop();
+            if (last.field === 'gross') {
+                s.gross = Math.max(0, (Number(s.gross) || 0) - last.amount);
+                s.trips = Math.max(0, (Number(s.trips) || 0) - 1);
+            } else if (last.field === 'fuel') {
+                s.fuel = Math.max(0, (Number(s.fuel) || 0) - last.amount);
+            } else if (last.field === 'food') {
+                s.food = Math.max(0, (Number(s.food) || 0) - last.amount);
+            } else if (last.field === 'airtime') {
+                s.airtime = Math.max(0, (Number(s.airtime) || 0) - last.amount);
+            }
+            saveLiveShift(s);
+            renderLiveShift();
+        }
+
+        function endLiveShift() {
+            var s = loadLiveShift();
+            var nowStr = fmtHHMM(new Date());
+            var setVal = function(sel, val) { var el = document.querySelector(sel); if (el) el.value = String(val); };
+            if (s.startTime) setVal('#input_start_time', s.startTime);
+            setVal('#input_end_time', nowStr);
+            if ((Number(s.gross) || 0) > 0) setVal('input[name="total_earned"]', s.gross);
+            if ((Number(s.fuel) || 0) > 0) setVal('#shift_fuel_cost_input', s.fuel);
+            if ((Number(s.food) || 0) > 0) setVal('input[name="food_spent"]', s.food);
+            if ((Number(s.airtime) || 0) > 0) setVal('input[name="airtime_spent"]', s.airtime);
+            if ((Number(s.trips) || 0) > 0) setVal('input[name="trips_completed"]', s.trips);
+
+            s.active = false;
+            saveLiveShift(s);
+            if (typeof calcDuration === 'function') calcDuration();
+            if (typeof updateStrictSaverAudit === 'function') updateStrictSaverAudit();
+            renderLiveShift();
+
+            var formEl = document.getElementById('rider-shift-log-form');
+            if (formEl && formEl.scrollIntoView) {
+                formEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            }
+        }
+
+        window.startLiveShift = startLiveShift;
+        window.tapLiveShift = tapLiveShift;
+        window.undoLiveShiftTap = undoLiveShiftTap;
+        window.endLiveShift = endLiveShift;
+
+        // ------------------------------------------------------------------
+        // 🎙️ VOICE-TO-ENTRY MIC (Safe textContent / input.value only)
+        // ------------------------------------------------------------------
+        function startVoiceSmartEntry(inputId, statusId) {
+            var inputEl = document.getElementById(inputId);
+            var statusEl = document.getElementById(statusId);
+            var SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+            if (!SpeechRec) {
+                if (statusEl) statusEl.textContent = 'Voice input not supported on this browser.';
+                return;
+            }
+            var rec = new SpeechRec();
+            rec.lang = 'en-KE';
+            rec.interimResults = false;
+            rec.maxAlternatives = 1;
+            if (statusEl) statusEl.textContent = '🎙️ Listening...';
+            rec.onresult = function(event) {
+                var transcript = event.results && event.results[0] && event.results[0][0] ? String(event.results[0][0].transcript || '').trim() : '';
+                if (inputEl && transcript) {
+                    inputEl.value = transcript;
+                    inputEl.focus();
+                    if (statusEl) statusEl.textContent = '✅ Heard: ' + transcript;
+                }
+            };
+            rec.onerror = function() {
+                if (statusEl) statusEl.textContent = '⚠️ Mic unavailable or permission denied.';
+            };
+            rec.onend = function() {
+                setTimeout(function() {
+                    if (statusEl && statusEl.textContent === '🎙️ Listening...') statusEl.textContent = '';
+                }, 1500);
+            };
+            try { rec.start(); } catch (e) {
+                if (statusEl) statusEl.textContent = '⚠️ Could not start microphone.';
+            }
+        }
+        window.startVoiceSmartEntry = startVoiceSmartEntry;
+
+        // ------------------------------------------------------------------
+        // 🔔 MORNING FLIP & EVENING CHECK-IN NUDGES
+        // ------------------------------------------------------------------
+        var NUDGES_KEY = 'finatrack_nudges_enabled';
+        var NUDGE_SENT_PREFIX = 'finatrack_nudge_sent_';
+
+        function updateNudgeBtnLabel() {
+            var btn = document.getElementById('quest-nudge-btn');
+            if (!btn) return;
+            var on = localStorage.getItem(NUDGES_KEY) === '1';
+            btn.textContent = on ? '🔔 Nudges: ON' : '🔔 Nudges: Off';
+        }
+
+        function sendNudgeNotification(title, body, url, tag) {
+            if (navigator.serviceWorker && navigator.serviceWorker.controller) {
+                navigator.serviceWorker.controller.postMessage({
+                    type: 'SHOW_NUDGE',
+                    title: title,
+                    body: body,
+                    url: url || '/rider#morning-quest-card',
+                    tag: tag || 'finatrack-nudge'
+                });
+                return;
+            }
+            if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+                try { new Notification(title, { body: body, icon: '/static/icons/icon-192.png' }); } catch (e) {}
+            }
+        }
+
+        function toggleQuestNudges() {
+            var enabled = localStorage.getItem(NUDGES_KEY) === '1';
+            if (enabled) {
+                localStorage.setItem(NUDGES_KEY, '0');
+                updateNudgeBtnLabel();
+                return;
+            }
+            if (typeof Notification === 'undefined') {
+                alert('Notifications are not supported in this browser.');
+                return;
+            }
+            Notification.requestPermission().then(function(perm) {
+                if (perm === 'granted') {
+                    localStorage.setItem(NUDGES_KEY, '1');
+                    updateNudgeBtnLabel();
+                    sendNudgeNotification('FinaTrack Nudges Enabled!', 'We will remind you to flip your morning card & check in at night.', '/rider#morning-quest-card', 'finatrack-nudge-welcome');
+                }
+            });
+        }
+        window.toggleQuestNudges = toggleQuestNudges;
+
+        function checkScheduledQuestNudge() {
+            if (localStorage.getItem(NUDGES_KEY) !== '1') return;
+            if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
+            var now = new Date();
+            var todayKey = now.toISOString().slice(0, 10);
+            var mins = now.getHours() * 60 + now.getMinutes();
+            var unrevealed = ${daily_quest && daily_quest.mode === 'FLEX_RANDOM' && !daily_quest.isRevealedToday ? 'true' : 'false'};
+            var todayGross = ${Number(todayGrossEarned || 0)};
+
+            if (mins >= 420 && mins < 720 && unrevealed && !localStorage.getItem(NUDGE_SENT_PREFIX + todayKey + '_am')) {
+                localStorage.setItem(NUDGE_SENT_PREFIX + todayKey + '_am', '1');
+                sendNudgeNotification('☀️ Good Morning! Mystery Card Ready', 'Tap to flip today\\'s exact quest target on FinaTrack!', '/rider#morning-quest-card', 'finatrack-am-' + todayKey);
+            } else if (mins >= 1230 && todayGross <= 0 && !localStorage.getItem(NUDGE_SENT_PREFIX + todayKey + '_pm')) {
+                localStorage.setItem(NUDGE_SENT_PREFIX + todayKey + '_pm', '1');
+                sendNudgeNotification('🌙 Evening Shift Check-In', 'No shift logged yet today — save your earnings to protect your streak!', '/rider#live-shift-card', 'finatrack-pm-' + todayKey);
+            }
+        }
+
+        // ------------------------------------------------------------------
+        // 📶 OFFLINE PWA SMART-ENTRY QUEUE (finatrack_offline_queue_v1)
+        // ------------------------------------------------------------------
+        var OFFLINE_QUEUE_KEY = 'finatrack_offline_queue_v1';
+
+        function readOfflineQueue() {
+            try {
+                var arr = JSON.parse(localStorage.getItem(OFFLINE_QUEUE_KEY) || '[]');
+                return Array.isArray(arr) ? arr : [];
+            } catch (e) { return []; }
+        }
+
+        function writeOfflineQueue(arr) {
+            try { localStorage.setItem(OFFLINE_QUEUE_KEY, JSON.stringify(arr)); } catch (e) {}
+            renderOfflineQueueBanner();
+        }
+
+        function renderOfflineQueueBanner() {
+            var banner = document.getElementById('rider-offline-queue-banner');
+            if (!banner) return;
+            var q = readOfflineQueue();
+            if (q.length > 0) {
+                banner.classList.remove('hidden');
+                banner.textContent = '📶 ' + q.length + ' offline log' + (q.length === 1 ? '' : 's') + ' queued — will auto-sync when back online.';
+            } else {
+                banner.classList.add('hidden');
+                banner.textContent = '';
+            }
+        }
+
+        function flushOfflineSmartQueue() {
+            if (!navigator.onLine) return;
+            var q = readOfflineQueue();
+            if (q.length === 0) return;
+            var csrf = typeof getCsrfToken === 'function' ? getCsrfToken() : '';
+            var remaining = [];
+            Promise.all(q.map(function(item) {
+                var body = new URLSearchParams({
+                    smart_input: String(item.text || ''),
+                    redirect_to: String(item.redirect_to || '/rider'),
+                    _csrf: csrf
+                }).toString();
+                return fetch('/smart-entry', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/x-www-form-urlencoded',
+                        'X-CSRF-Token': csrf
+                    },
+                    body: body
+                }).then(function(res) {
+                    if (!res.ok && res.status !== 303) remaining.push(item);
+                }).catch(function() {
+                    remaining.push(item);
+                });
+            })).then(function() {
+                writeOfflineQueue(remaining);
+            });
+        }
+
+        document.addEventListener('DOMContentLoaded', function() {
+            renderLiveShift();
+            var s = loadLiveShift();
+            if (s.active && !liveShiftTimerInterval) {
+                liveShiftTimerInterval = setInterval(renderLiveShift, 15000);
+            }
+            updateNudgeBtnLabel();
+            checkScheduledQuestNudge();
+            renderOfflineQueueBanner();
+            if (navigator.onLine) flushOfflineSmartQueue();
+
+            var riderSmartForm = document.getElementById('rider-smart-entry-form');
+            if (riderSmartForm) {
+                riderSmartForm.addEventListener('submit', function(ev) {
+                    if (!navigator.onLine) {
+                        ev.preventDefault();
+                        var inp = document.getElementById('rider-smart-input');
+                        var txt = inp ? String(inp.value || '').trim() : '';
+                        if (txt) {
+                            var q = readOfflineQueue();
+                            q.push({ text: txt, redirect_to: '/rider', ts: Date.now() });
+                            writeOfflineQueue(q);
+                            if (inp) inp.value = '';
+                        }
+                    }
+                });
+            }
+        });
+        window.addEventListener('online', flushOfflineSmartQueue);
     </script>
 </body>
 </html>`;

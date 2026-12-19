@@ -11,7 +11,9 @@ import {
 import { Decimal } from 'decimal.js';
 import { getPaystackConfig, isUserPaywalled, verifyPaystackPayment } from '../utils/paystack';
 import { HoldingPotConfig, normalizeHoldingPotConfig, computeSmartHoldingPot } from '../utils/smartEngine';
-import { buildCookieOptions, parseSafeAmount, parseSafeDate, parseSafeInt, sanitizeText } from '../utils/security';
+import { computeDailyQuest, CarryoverMode, DailyTargetMode, DEFAULT_FLEX_MAX_KES, DEFAULT_FLEX_MIN_KES, DEFAULT_FLEX_STEP_KES, getMondayIso } from '../utils/dailyQuest';
+import { loadUserPreferences, saveUserPreferences } from '../utils/userPrefs';
+import { buildCookieOptions, parseSafeAmount, parseSafeDate, parseSafeInt, sanitizeRedirectPath, sanitizeText } from '../utils/security';
 
 export const riderRoutes = new Hono<{ Bindings: AppEnv }>();
 
@@ -333,9 +335,21 @@ export interface StrictSaverConfig {
   daily_bonus_target_kes: number;
   bonus_mission: string;
   required_gross_kes: number;
+  target_mode: DailyTargetMode;
+  flex_gross_min_kes: number;
+  flex_gross_max_kes: number;
+  flex_step_kes: number;
+  daily_quest_date: string;
+  daily_quest_nonce: number;
+  daily_quest_revealed_date: string;
+  daily_quest_swap_week: string;
+  daily_quest_swap_day: string;
+  daily_quest_swap_target_gross: number;
+  daily_quest_swaps_used: number;
+  daily_quest_carryover_mode: CarryoverMode;
 }
 
-export function getStrictSaverConfig(c: any, activeBike?: any): StrictSaverConfig {
+export function getStrictSaverConfig(c: any, activeBike?: any, cloudConfig?: Record<string, any> | null): StrictSaverConfig {
   const defaultNetFloor = Number(activeBike?.daily_target) > 0 ? Number(activeBike.daily_target) : 1000;
   const isEv = String(activeBike?.power_type || '').toUpperCase() === 'ELECTRIC';
   let netFloor = defaultNetFloor;
@@ -352,11 +366,27 @@ export function getStrictSaverConfig(c: any, activeBike?: any): StrictSaverConfi
   let preferredOffDay = 'TUESDAY';
   let dailyBonusTarget = 300;
   let bonusMission = '80_20_REWARD';
+  let targetMode: DailyTargetMode = 'FLEX_RANDOM';
+  let flexGrossMin: number | null = null;
+  let flexGrossMax: number | null = null;
+  let flexStep = DEFAULT_FLEX_STEP_KES;
+  let dailyQuestDate = '';
+  let dailyQuestNonce = 0;
+  let dailyQuestRevealedDate = '';
+  let dailyQuestSwapWeek = '';
+  let dailyQuestSwapDay = '';
+  let dailyQuestSwapTargetGross = 0;
+  let dailyQuestSwapsUsed = 0;
+  let dailyQuestCarryoverMode: CarryoverMode = 'BANK_ALL';
 
   try {
     const raw = getCookie(c, 'finatrack_strict_saver') || '';
-    if (raw) {
-      const parsed = JSON.parse(decodeURIComponent(raw));
+    const cookieParsed = raw ? JSON.parse(decodeURIComponent(raw)) : {};
+    const parsed = {
+      ...(cloudConfig && typeof cloudConfig === 'object' ? cloudConfig : {}),
+      ...(cookieParsed && typeof cookieParsed === 'object' ? cookieParsed : {}),
+    };
+    if (Object.keys(parsed).length > 0) {
       if (typeof parsed.net_floor_kes === 'number' && parsed.net_floor_kes > 0) {
         netFloor = parsed.net_floor_kes;
       }
@@ -401,10 +431,51 @@ export function getStrictSaverConfig(c: any, activeBike?: any): StrictSaverConfi
       if (typeof parsed.bonus_mission === 'string' && parsed.bonus_mission.trim()) {
         bonusMission = parsed.bonus_mission.trim();
       }
+      if (parsed.target_mode === 'FIXED' || parsed.target_mode === 'FLEX_RANDOM') {
+        targetMode = parsed.target_mode;
+      }
+      if (typeof parsed.flex_gross_min_kes === 'number' && Number.isFinite(parsed.flex_gross_min_kes) && parsed.flex_gross_min_kes >= 500) {
+        flexGrossMin = Math.round(parsed.flex_gross_min_kes);
+      }
+      if (typeof parsed.flex_gross_max_kes === 'number' && Number.isFinite(parsed.flex_gross_max_kes) && parsed.flex_gross_max_kes >= 500) {
+        flexGrossMax = Math.round(parsed.flex_gross_max_kes);
+      }
+      if (typeof parsed.flex_step_kes === 'number' && [1, 50, 100, 200, 250, 500].includes(parsed.flex_step_kes)) {
+        flexStep = parsed.flex_step_kes;
+      }
+      if (typeof parsed.daily_quest_date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(parsed.daily_quest_date)) {
+        dailyQuestDate = parsed.daily_quest_date;
+      }
+      if (typeof parsed.daily_quest_nonce === 'number' && Number.isFinite(parsed.daily_quest_nonce) && parsed.daily_quest_nonce >= 0) {
+        dailyQuestNonce = Math.floor(parsed.daily_quest_nonce);
+      }
+      if (typeof parsed.daily_quest_revealed_date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(parsed.daily_quest_revealed_date)) {
+        dailyQuestRevealedDate = parsed.daily_quest_revealed_date;
+      }
+      if (typeof parsed.daily_quest_swap_week === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(parsed.daily_quest_swap_week)) {
+        dailyQuestSwapWeek = parsed.daily_quest_swap_week;
+      }
+      if (typeof parsed.daily_quest_swap_day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(parsed.daily_quest_swap_day)) {
+        dailyQuestSwapDay = parsed.daily_quest_swap_day;
+      }
+      if (typeof parsed.daily_quest_swap_target_gross === 'number' && Number.isFinite(parsed.daily_quest_swap_target_gross) && parsed.daily_quest_swap_target_gross >= 0) {
+        dailyQuestSwapTargetGross = Math.round(parsed.daily_quest_swap_target_gross);
+      }
+      if (typeof parsed.daily_quest_swaps_used === 'number' && Number.isFinite(parsed.daily_quest_swaps_used) && parsed.daily_quest_swaps_used >= 0) {
+        dailyQuestSwapsUsed = Math.floor(parsed.daily_quest_swaps_used);
+      }
+      if (parsed.daily_quest_carryover_mode === 'SHAVE_TOMORROW' || parsed.daily_quest_carryover_mode === 'BANK_ALL') {
+        dailyQuestCarryoverMode = parsed.daily_quest_carryover_mode;
+      }
     }
   } catch (e) {}
 
   personalCap = lunchAllowance + airtimeAllowance;
+  const requiredGrossKes = netFloor + fuelAllowance + personalCap + dailyKodi;
+  const resolvedMin = flexGrossMin !== null ? flexGrossMin : DEFAULT_FLEX_MIN_KES;
+  const resolvedMax = flexGrossMax !== null && flexGrossMax >= resolvedMin
+    ? flexGrossMax
+    : Math.max(resolvedMin + 400, DEFAULT_FLEX_MAX_KES);
 
   return {
     net_floor_kes: netFloor,
@@ -421,7 +492,19 @@ export function getStrictSaverConfig(c: any, activeBike?: any): StrictSaverConfi
     preferred_off_day: preferredOffDay,
     daily_bonus_target_kes: dailyBonusTarget,
     bonus_mission: bonusMission,
-    required_gross_kes: netFloor + fuelAllowance + personalCap + dailyKodi,
+    required_gross_kes: requiredGrossKes,
+    target_mode: targetMode,
+    flex_gross_min_kes: resolvedMin,
+    flex_gross_max_kes: resolvedMax,
+    flex_step_kes: flexStep,
+    daily_quest_date: dailyQuestDate,
+    daily_quest_nonce: dailyQuestNonce,
+    daily_quest_revealed_date: dailyQuestRevealedDate,
+    daily_quest_swap_week: dailyQuestSwapWeek,
+    daily_quest_swap_day: dailyQuestSwapDay,
+    daily_quest_swap_target_gross: dailyQuestSwapTargetGross,
+    daily_quest_swaps_used: dailyQuestSwapsUsed,
+    daily_quest_carryover_mode: dailyQuestCarryoverMode,
   };
 }
 
@@ -1352,6 +1435,24 @@ riderRoutes.post('/rider/strict-contract', async (c) => {
     ? String(body['bonus_mission']).trim()
     : existing.bonus_mission;
   const bikeId = body['bike_id'] ? String(body['bike_id']).trim() : '';
+  const reqGross = netFloorKes + fuelAllowanceKes + personalCapKes + dailyKodiKes;
+
+  const rawTargetMode = String(body['target_mode'] || existing.target_mode || 'FLEX_RANDOM').toUpperCase();
+  const targetMode: DailyTargetMode = rawTargetMode === 'FIXED' ? 'FIXED' : 'FLEX_RANDOM';
+  const rawStep = parseInt(String(body['flex_step_kes'] ?? existing.flex_step_kes ?? DEFAULT_FLEX_STEP_KES), 10);
+  const flexStepKes = [1, 50, 100, 200, 250, 500].includes(rawStep) ? rawStep : DEFAULT_FLEX_STEP_KES;
+  const flexGrossMinKes = body['flex_gross_min_kes'] !== undefined
+    ? Math.max(500, Math.round(parseSafeAmount(body['flex_gross_min_kes'], { min: 500, max: 100000, fallback: DEFAULT_FLEX_MIN_KES })))
+    : (existing.flex_gross_min_kes || DEFAULT_FLEX_MIN_KES);
+  const rawMaxInput = body['flex_gross_max_kes'] !== undefined
+    ? Math.round(parseSafeAmount(body['flex_gross_max_kes'], { min: flexGrossMinKes, max: 200000, fallback: Math.max(flexGrossMinKes + 400, DEFAULT_FLEX_MAX_KES) }))
+    : (existing.flex_gross_max_kes >= flexGrossMinKes ? existing.flex_gross_max_kes : Math.max(flexGrossMinKes + 400, DEFAULT_FLEX_MAX_KES));
+  const flexGrossMaxKes = Math.max(flexGrossMinKes, rawMaxInput);
+  const rangeChanged = flexGrossMinKes !== existing.flex_gross_min_kes || flexGrossMaxKes !== existing.flex_gross_max_kes || flexStepKes !== existing.flex_step_kes;
+  const dailyQuestDate = rangeChanged ? '' : existing.daily_quest_date;
+  const dailyQuestNonce = rangeChanged ? 0 : existing.daily_quest_nonce;
+  const dailyQuestSwapDay = rangeChanged ? '' : existing.daily_quest_swap_day;
+  const dailyQuestSwapTargetGross = rangeChanged ? 0 : existing.daily_quest_swap_target_gross;
 
   let resolvedStartingBalance = startingSavingsBalance;
   if (savingsAccountId) {
@@ -1364,7 +1465,7 @@ riderRoutes.post('/rider/strict-contract', async (c) => {
     } catch (e) {}
   }
 
-  saveStrictSaverConfigCookie(c, {
+  const nextStrictCfg: StrictSaverConfig = {
     net_floor_kes: netFloorKes,
     fuel_allowance_kes: fuelAllowanceKes,
     lunch_allowance_kes: lunchAllowanceKes,
@@ -1379,7 +1480,22 @@ riderRoutes.post('/rider/strict-contract', async (c) => {
     preferred_off_day: preferredOffDay,
     daily_bonus_target_kes: dailyBonusTargetKes,
     bonus_mission: bonusMission,
-  });
+    required_gross_kes: reqGross,
+    target_mode: targetMode,
+    flex_gross_min_kes: flexGrossMinKes,
+    flex_gross_max_kes: flexGrossMaxKes,
+    flex_step_kes: flexStepKes,
+    daily_quest_date: dailyQuestDate,
+    daily_quest_nonce: dailyQuestNonce,
+    daily_quest_revealed_date: existing.daily_quest_revealed_date,
+    daily_quest_swap_week: existing.daily_quest_swap_week,
+    daily_quest_swap_day: dailyQuestSwapDay,
+    daily_quest_swap_target_gross: dailyQuestSwapTargetGross,
+    daily_quest_swaps_used: existing.daily_quest_swaps_used,
+    daily_quest_carryover_mode: existing.daily_quest_carryover_mode,
+  };
+  saveStrictSaverConfigCookie(c, nextStrictCfg);
+  await saveUserPreferences(supabase, userId, { strict_saver_json: nextStrictCfg });
 
   try {
     if (bikeId) {
@@ -1389,12 +1505,120 @@ riderRoutes.post('/rider/strict-contract', async (c) => {
     }
   } catch (e) {}
 
-  const reqGross = netFloorKes + fuelAllowanceKes + personalCapKes + dailyKodiKes;
   const weeklyExtraPool = dailyBonusTargetKes * workDaysPerWeek;
+  const modeToastLabel = targetMode === 'FLEX_RANDOM'
+    ? `🎲 Flexible Random Quest: Ksh ${flexGrossMinKes.toLocaleString()}–${flexGrossMaxKes.toLocaleString()} (step ${flexStepKes})`
+    : `🔒 Fixed Gross Target: Ksh ${reqGross.toLocaleString()}`;
   return c.redirect(
-    `/rider?toast=${encodeURIComponent(`Strict Saver Contract locked! 👑 Sacred Daily Floor: Ksh ${netFloorKes.toLocaleString()} • 🔥 Extra Hustle Challenge: +Ksh ${dailyBonusTargetKes.toLocaleString()}/day (Ksh ${weeklyExtraPool.toLocaleString()} Weekly Extra Pool) • Required Gross: Ksh ${reqGross.toLocaleString()}`)}#shift-briefing-card`,
+    `/rider?toast=${encodeURIComponent(`Daily Target Contract updated! ${modeToastLabel} • Sacred Floor: Ksh ${netFloorKes.toLocaleString()} • Extra Pool: Ksh ${weeklyExtraPool.toLocaleString()}/wk`)}#shift-briefing-card`,
     303
   );
+});
+
+// 🎲 Smart Mystery Deck actions: reveal / reroll / accept_alt / toggle_carryover / toggle_mode
+riderRoutes.post('/rider/daily-quest/reroll', async (c) => {
+  const { supabase, userId } = await getRequestContext(c);
+  const body = (await c.req.parseBody().catch(() => ({}))) as Record<string, any>;
+  const action = String(body['action'] || 'reroll').trim().toLowerCase();
+  const returnTo = sanitizeRedirectPath(body['redirect_to'] || body['return_to'], '/rider');
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const thisWeekMon = getMondayIso(todayIso);
+  const cloudPrefs = await loadUserPreferences(supabase, userId);
+  const existing = getStrictSaverConfig(c, undefined, cloudPrefs?.strict_saver_json);
+
+  let nextMode: DailyTargetMode = existing.target_mode;
+  let nextDate = existing.daily_quest_date;
+  let nextNonce = existing.daily_quest_nonce;
+  let nextRevealedDate = existing.daily_quest_revealed_date;
+  let nextSwapWeek = existing.daily_quest_swap_week;
+  let nextSwapDay = existing.daily_quest_swap_day;
+  let nextSwapTarget = existing.daily_quest_swap_target_gross;
+  let nextSwapsUsed = existing.daily_quest_swap_week === thisWeekMon ? existing.daily_quest_swaps_used : 0;
+  let nextCarryoverMode: CarryoverMode = existing.daily_quest_carryover_mode;
+
+  if (action === 'toggle_mode') {
+    nextMode = existing.target_mode === 'FLEX_RANDOM' ? 'FIXED' : 'FLEX_RANDOM';
+  } else if (action === 'reveal') {
+    nextMode = 'FLEX_RANDOM';
+    nextRevealedDate = todayIso;
+  } else if (action === 'toggle_carryover') {
+    nextCarryoverMode = existing.daily_quest_carryover_mode === 'SHAVE_TOMORROW' ? 'BANK_ALL' : 'SHAVE_TOMORROW';
+  } else if (action === 'accept_alt') {
+    const requestedGross = Math.round(parseSafeAmount(body['alt_gross'], {
+      min: existing.flex_gross_min_kes,
+      max: existing.flex_gross_max_kes,
+      fallback: 0,
+    }));
+    if (requestedGross >= existing.flex_gross_min_kes && requestedGross <= existing.flex_gross_max_kes) {
+      nextMode = 'FLEX_RANDOM';
+      nextSwapWeek = thisWeekMon;
+      nextSwapDay = todayIso;
+      nextSwapTarget = requestedGross;
+      nextSwapsUsed += 1;
+      nextRevealedDate = todayIso;
+    }
+  } else {
+    nextMode = 'FLEX_RANDOM';
+    nextNonce = existing.daily_quest_date === todayIso ? existing.daily_quest_nonce + 1 : 1;
+    nextDate = todayIso;
+    nextRevealedDate = todayIso;
+    if (existing.daily_quest_swap_day === todayIso) {
+      nextSwapDay = '';
+      nextSwapTarget = 0;
+    }
+  }
+
+  const updatedCfg: StrictSaverConfig = {
+    ...existing,
+    target_mode: nextMode,
+    daily_quest_date: nextDate,
+    daily_quest_nonce: nextNonce,
+    daily_quest_revealed_date: nextRevealedDate,
+    daily_quest_swap_week: nextSwapWeek,
+    daily_quest_swap_day: nextSwapDay,
+    daily_quest_swap_target_gross: nextSwapTarget,
+    daily_quest_swaps_used: nextSwapsUsed,
+    daily_quest_carryover_mode: nextCarryoverMode,
+  };
+  saveStrictSaverConfigCookie(c, updatedCfg);
+  await saveUserPreferences(supabase, userId, { strict_saver_json: updatedCfg });
+
+  const fixedExp = existing.fuel_allowance_kes + existing.personal_expense_cap_kes + existing.daily_kodi_kes;
+  const userSeed = userId || getCookie(c, 'finatrack_user') || 'guest';
+  const rolled = computeDailyQuest({
+    todayIso,
+    baseNetFloorKes: existing.net_floor_kes,
+    fixedExpensesKes: fixedExp,
+    mode: nextMode,
+    minGrossKes: existing.flex_gross_min_kes,
+    maxGrossKes: existing.flex_gross_max_kes,
+    stepKes: existing.flex_step_kes,
+    userSeed,
+    rerollNonce: nextDate === todayIso ? nextNonce : 0,
+    workDaysPerWeek: existing.work_days_per_week,
+    isRevealedToday: nextRevealedDate === todayIso,
+    swappedTodayGrossKes: nextSwapDay === todayIso ? nextSwapTarget : 0,
+    swapsUsedThisWeek: nextSwapsUsed,
+    carryoverMode: nextCarryoverMode,
+  });
+
+  const msg = nextMode === 'FIXED' && action === 'toggle_mode'
+    ? `🔒 Switched to Fixed Target mode: Ksh ${rolled.today.grossTargetKes.toLocaleString()}/day`
+    : action === 'toggle_mode'
+      ? `🎴 Smart Mystery Deck ON! Range: Ksh ${rolled.minGrossKes.toLocaleString()}–${rolled.maxGrossKes.toLocaleString()}`
+      : action === 'reveal'
+        ? `🎴 Card flipped! Today's Quest: Ksh ${rolled.today.grossTargetKes.toLocaleString()} (${rolled.today.tierIcon} ${rolled.today.tierBadge})`
+        : action === 'accept_alt'
+          ? `🔄 Swapped! Today's Quest is now Ksh ${rolled.today.grossTargetKes.toLocaleString()} (${rolled.today.tierIcon} ${rolled.today.tierBadge}) — deck rebalanced!`
+          : action === 'toggle_carryover'
+            ? nextCarryoverMode === 'SHAVE_TOMORROW'
+              ? `🛋️ Over-Earn Carryover ON: extra surplus shaves tomorrow's card!`
+              : `📈 Wealth Stack ON: 100% of extra surplus goes straight to savings!`
+            : `🎲 New Morning Quest rolled: Ksh ${rolled.today.grossTargetKes.toLocaleString()} (${rolled.today.tierIcon} ${rolled.today.tierBadge})!`;
+
+  const sep = returnTo.includes('?') ? '&' : '?';
+  const anchor = returnTo === '/rider' ? '#shift-briefing-card' : '';
+  return c.redirect(`${returnTo}${sep}toast=${encodeURIComponent(msg)}${anchor}`, 303);
 });
 
 // Toggle any day as a flexible Rest / Off Day

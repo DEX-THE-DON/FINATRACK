@@ -16,6 +16,9 @@ import { traderRoutes, getSavedTraderLogs, getSavedTraderCredits, getTraderConfi
 import { salariedRoutes, getSalariedConfig, resolveEffectiveSalariedLoans } from './routes/salaried';
 import { exportRoutes } from './routes/export';
 import { authRoutes } from './routes/auth';
+import { webhookRoutes } from './routes/webhook';
+import { loadUserPreferences } from './utils/userPrefs';
+import { computeQuestStreakAndChest } from './utils/dailyQuest';
 import { renderFinanceDashboard } from './views/financeView';
 import { renderRiderDashboard } from './views/riderView';
 import { renderTraderDashboard } from './views/traderView';
@@ -23,6 +26,7 @@ import { renderSalariedDashboard } from './views/salariedView';
 import { renderAuthView } from './views/authView';
 import { getActiveProfile, setActiveProfile, PROFILES, ProfileMode } from './utils/profile';
 import { getPaystackConfig, isUserPaywalled } from './utils/paystack';
+import { addDaysIso, computeDailyQuest, getMondayIso } from './utils/dailyQuest';
 import { computeSystemIntelligence, inferSmartShiftDefaults, computeSmartHoldingPot, mapExpenseToTargetBucket, TargetExpenseBucket } from './utils/smartEngine';
 import {
   toDecimal,
@@ -130,43 +134,49 @@ app.use('*', async (c, next) => {
       return c.text('Too Many Requests', 429);
     }
 
-    // Cross-site request check via Sec-Fetch-Site / Origin / Referer
-    const secFetchSite = String(c.req.header('sec-fetch-site') || '').toLowerCase().trim();
-    if (secFetchSite === 'cross-site') {
-      return c.text('Forbidden: Cross-site request blocked', 403);
-    }
+    // Machine-to-machine SMS webhook uses strict X-Finatrack-Webhook-Token auth instead of browser cookies/CSRF
+    const isTokenAuthenticatedWebhook =
+      c.req.path === '/api/mpesa/webhook' && Boolean(c.req.header('x-finatrack-webhook-token'));
 
-    const expectedHost = getRequestHost(c);
-    const originHeader = c.req.header('origin');
-    const refererHeader = c.req.header('referer');
-
-    if (originHeader && originHeader !== 'null') {
-      try {
-        const originHost = new URL(originHeader).host.toLowerCase();
-        if (expectedHost && originHost !== expectedHost) {
-          return c.text('Forbidden: Origin mismatch', 403);
-        }
-      } catch {
-        return c.text('Forbidden: Invalid Origin header', 403);
+    if (!isTokenAuthenticatedWebhook) {
+      // Cross-site request check via Sec-Fetch-Site / Origin / Referer
+      const secFetchSite = String(c.req.header('sec-fetch-site') || '').toLowerCase().trim();
+      if (secFetchSite === 'cross-site') {
+        return c.text('Forbidden: Cross-site request blocked', 403);
       }
-    } else if (originHeader === 'null') {
-      return c.text('Forbidden: Null Origin blocked', 403);
-    } else if (refererHeader) {
-      try {
-        const refHost = new URL(refererHeader).host.toLowerCase();
-        if (expectedHost && refHost !== expectedHost) {
-          return c.text('Forbidden: Referer mismatch', 403);
-        }
-      } catch {
-        return c.text('Forbidden: Invalid Referer header', 403);
-      }
-    }
 
-    // Double-submit CSRF token validation
-    const cookieCsrf = getCookie(c, 'finatrack_csrf') || '';
-    const submittedCsrf = await extractSubmittedCsrfToken(c);
-    if (!cookieCsrf || !submittedCsrf || !timingSafeEqual(cookieCsrf, submittedCsrf)) {
-      return c.text('Forbidden: Invalid or missing CSRF token', 403);
+      const expectedHost = getRequestHost(c);
+      const originHeader = c.req.header('origin');
+      const refererHeader = c.req.header('referer');
+
+      if (originHeader && originHeader !== 'null') {
+        try {
+          const originHost = new URL(originHeader).host.toLowerCase();
+          if (expectedHost && originHost !== expectedHost) {
+            return c.text('Forbidden: Origin mismatch', 403);
+          }
+        } catch {
+          return c.text('Forbidden: Invalid Origin header', 403);
+        }
+      } else if (originHeader === 'null') {
+        return c.text('Forbidden: Null Origin blocked', 403);
+      } else if (refererHeader) {
+        try {
+          const refHost = new URL(refererHeader).host.toLowerCase();
+          if (expectedHost && refHost !== expectedHost) {
+            return c.text('Forbidden: Referer mismatch', 403);
+          }
+        } catch {
+          return c.text('Forbidden: Invalid Referer header', 403);
+        }
+      }
+
+      // Double-submit CSRF token validation
+      const cookieCsrf = getCookie(c, 'finatrack_csrf') || '';
+      const submittedCsrf = await extractSubmittedCsrfToken(c);
+      if (!cookieCsrf || !submittedCsrf || !timingSafeEqual(cookieCsrf, submittedCsrf)) {
+        return c.text('Forbidden: Invalid or missing CSRF token', 403);
+      }
     }
   }
 
@@ -207,7 +217,7 @@ app.use('*', async (c, next) => {
   c.res.headers.set('X-Frame-Options', 'DENY');
   c.res.headers.set('X-Content-Type-Options', 'nosniff');
   c.res.headers.set('Referrer-Policy', 'strict-origin-when-cross-origin');
-  c.res.headers.set('Permissions-Policy', 'geolocation=(), microphone=(), payment=(self), camera=(self)');
+  c.res.headers.set('Permissions-Policy', 'geolocation=(), microphone=(self), payment=(self), camera=(self)');
   c.res.headers.set('Cross-Origin-Opener-Policy', 'same-origin');
   c.res.headers.set('X-XSS-Protection', '0');
   c.res.headers.set('Content-Security-Policy', CSP_HEADER);
@@ -696,8 +706,9 @@ app.get('/', async (c) => {
 
   const todayIsoStr = today.toISOString().slice(0, 10);
 
-  // Strict saver & flexible work days configuration (Defaults to 6 work days/week with flexible off-day, e.g. Tuesday)
-  const strictSaverConfig = getStrictSaverConfig(c);
+  // Strict saver & flexible work days configuration (Cloud-synced with cookie fallback)
+  const homeCloudPrefs = await loadUserPreferences(supabase, userId);
+  const strictSaverConfig = getStrictSaverConfig(c, undefined, homeCloudPrefs?.strict_saver_json);
   const workDaysPerWeek = Math.min(7, Math.max(1, Number(strictSaverConfig?.work_days_per_week || 6)));
   const preferredOffDay = String(strictSaverConfig?.preferred_off_day || 'TUESDAY').toUpperCase();
   const weeklyRestDays = getWeeklyRestDays(c);
@@ -1175,6 +1186,46 @@ app.get('/', async (c) => {
       })()
     : null;
 
+  const homeYesterdayIso = addDaysIso(todayIsoStr, -1);
+  const homeFixedExp = strictSaverConfig.fuel_allowance_kes + strictSaverConfig.personal_expense_cap_kes + strictSaverConfig.daily_kodi_kes;
+  const homeUserSeed = userId || username || 'guest';
+  const homeYesterdayTarget = computeDailyQuest({
+    todayIso: homeYesterdayIso,
+    baseNetFloorKes: strictSaverConfig.net_floor_kes,
+    fixedExpensesKes: homeFixedExp,
+    mode: strictSaverConfig.target_mode,
+    minGrossKes: strictSaverConfig.flex_gross_min_kes,
+    maxGrossKes: strictSaverConfig.flex_gross_max_kes,
+    stepKes: strictSaverConfig.flex_step_kes,
+    userSeed: homeUserSeed,
+    workDaysPerWeek: strictSaverConfig.work_days_per_week,
+    learnedPeakDay: flexSchedule?.learnedPeakDay || null,
+  }).today.grossTargetKes;
+  const homeYesterdayGross = (effectiveRiderLogs || [])
+    .filter((l: any) => String(l.date || '').slice(0, 10) === homeYesterdayIso)
+    .reduce((sum: number, l: any) => sum + Number(l.total_earned || 0), 0);
+  const homeYesterdaySurplusKes = Math.max(0, Math.round(homeYesterdayGross - homeYesterdayTarget));
+  const homeThisWeekMon = getMondayIso(todayIsoStr);
+
+  const homeDailyQuest = computeDailyQuest({
+    todayIso: todayIsoStr,
+    baseNetFloorKes: strictSaverConfig.net_floor_kes,
+    fixedExpensesKes: homeFixedExp,
+    mode: strictSaverConfig.target_mode,
+    minGrossKes: strictSaverConfig.flex_gross_min_kes,
+    maxGrossKes: strictSaverConfig.flex_gross_max_kes,
+    stepKes: strictSaverConfig.flex_step_kes,
+    userSeed: homeUserSeed,
+    rerollNonce: strictSaverConfig.daily_quest_date === todayIsoStr ? strictSaverConfig.daily_quest_nonce : 0,
+    workDaysPerWeek: strictSaverConfig.work_days_per_week,
+    learnedPeakDay: flexSchedule?.learnedPeakDay || null,
+    isRevealedToday: strictSaverConfig.daily_quest_revealed_date === todayIsoStr,
+    swappedTodayGrossKes: strictSaverConfig.daily_quest_swap_day === todayIsoStr ? strictSaverConfig.daily_quest_swap_target_gross : 0,
+    swapsUsedThisWeek: strictSaverConfig.daily_quest_swap_week === homeThisWeekMon ? strictSaverConfig.daily_quest_swaps_used : 0,
+    carryoverMode: strictSaverConfig.daily_quest_carryover_mode,
+    yesterdaySurplusKes: homeYesterdaySurplusKes,
+  });
+
   const html = renderFinanceDashboard({
     accounts: accs,
     transactions: txs,
@@ -1198,6 +1249,8 @@ app.get('/', async (c) => {
     total_mmf_accrued_profit: totalMmfAccruedProfit,
     total_mmf_principal: totalMmfPrincipal,
     strict_saver_config: strictSaverConfig,
+    daily_quest: homeDailyQuest,
+    webhook_token_preview: getCookie(c, 'finatrack_wh_latest_token') || '',
     flex_schedule: flexSchedule,
     weekly_rest_days: weeklyRestDays,
     today_iso: todayIsoStr,
@@ -1404,7 +1457,8 @@ app.get('/rider', async (c) => {
   const userCurrency = getCookie(c, 'finatrack_currency') === 'USD' ? 'USD' : 'Ksh';
 
   const primaryActiveBike = (activeBikes || []).find((b: any) => b.is_active === 1) || activeBikes[0] || null;
-  const strictSaverConfig = getStrictSaverConfig(c, primaryActiveBike);
+  const riderCloudPrefs = await loadUserPreferences(supabase, userId);
+  const strictSaverConfig = getStrictSaverConfig(c, primaryActiveBike, riderCloudPrefs?.strict_saver_json);
   const platformRemittanceConfig = getPlatformRemittanceConfig(c);
 
   const paystackCfg = getPaystackConfig(c);
@@ -1455,7 +1509,58 @@ app.get('/rider', async (c) => {
     historicalRecords: shiftLogs || [],
   });
 
-  const smartShiftDefaults = inferSmartShiftDefaults(shiftLogs || [], strictSaverConfig, primaryActiveBike);
+  const riderYesterdayIso = addDaysIso(todayRiderIso, -1);
+  const riderFixedExp = strictSaverConfig.fuel_allowance_kes + strictSaverConfig.personal_expense_cap_kes + strictSaverConfig.daily_kodi_kes;
+  const riderUserSeed = userId || username || 'guest';
+  const riderYesterdayTarget = computeDailyQuest({
+    todayIso: riderYesterdayIso,
+    baseNetFloorKes: strictSaverConfig.net_floor_kes,
+    fixedExpensesKes: riderFixedExp,
+    mode: strictSaverConfig.target_mode,
+    minGrossKes: strictSaverConfig.flex_gross_min_kes,
+    maxGrossKes: strictSaverConfig.flex_gross_max_kes,
+    stepKes: strictSaverConfig.flex_step_kes,
+    userSeed: riderUserSeed,
+    workDaysPerWeek: strictSaverConfig.work_days_per_week,
+    learnedPeakDay: riderFlexSchedule?.learnedPeakDay || null,
+  }).today.grossTargetKes;
+  const riderYesterdayGross = (shiftLogs || [])
+    .filter((l: any) => String(l.date || '').slice(0, 10) === riderYesterdayIso)
+    .reduce((sum: number, l: any) => sum + Number(l.total_earned || 0), 0);
+  const riderYesterdaySurplusKes = Math.max(0, Math.round(riderYesterdayGross - riderYesterdayTarget));
+  const riderThisWeekMon = getMondayIso(todayRiderIso);
+
+  const riderDailyQuest = computeDailyQuest({
+    todayIso: todayRiderIso,
+    baseNetFloorKes: strictSaverConfig.net_floor_kes,
+    fixedExpensesKes: riderFixedExp,
+    mode: strictSaverConfig.target_mode,
+    minGrossKes: strictSaverConfig.flex_gross_min_kes,
+    maxGrossKes: strictSaverConfig.flex_gross_max_kes,
+    stepKes: strictSaverConfig.flex_step_kes,
+    userSeed: riderUserSeed,
+    rerollNonce: strictSaverConfig.daily_quest_date === todayRiderIso ? strictSaverConfig.daily_quest_nonce : 0,
+    workDaysPerWeek: strictSaverConfig.work_days_per_week,
+    learnedPeakDay: riderFlexSchedule?.learnedPeakDay || null,
+    isRevealedToday: strictSaverConfig.daily_quest_revealed_date === todayRiderIso,
+    swappedTodayGrossKes: strictSaverConfig.daily_quest_swap_day === todayRiderIso ? strictSaverConfig.daily_quest_swap_target_gross : 0,
+    swapsUsedThisWeek: strictSaverConfig.daily_quest_swap_week === riderThisWeekMon ? strictSaverConfig.daily_quest_swaps_used : 0,
+    carryoverMode: strictSaverConfig.daily_quest_carryover_mode,
+    yesterdaySurplusKes: riderYesterdaySurplusKes,
+  });
+
+  const riderQuestStreak = computeQuestStreakAndChest({
+    todayIso: todayRiderIso,
+    riderLogs: shiftLogs || [],
+    restDays: riderRestDays,
+    dailyQuest: riderDailyQuest,
+    baseNetFloorKes: strictSaverConfig.net_floor_kes,
+    fixedExpensesKes: riderFixedExp,
+    userSeed: riderUserSeed,
+    learnedPeakDay: riderFlexSchedule?.learnedPeakDay || null,
+  });
+
+  const smartShiftDefaults = inferSmartShiftDefaults(shiftLogs || [], strictSaverConfig, primaryActiveBike, riderDailyQuest.today.grossTargetKes);
   const { entries: syncedBatchPot, config: syncedHoldingCfg } = await resolveEffectiveBatchPot(c, supabase, userId);
   const riderEffectiveRules = resolveEffectiveAllocationRules(c, allocationRules);
   const riderWeeklyKm = (shiftLogs || [])
@@ -1485,6 +1590,8 @@ app.get('/rider', async (c) => {
     notifications: riderNotifications,
     odometer_config: odometerConfig,
     strict_saver_config: strictSaverConfig,
+    daily_quest: riderDailyQuest,
+    quest_streak: riderQuestStreak,
     flex_schedule: riderFlexSchedule,
     smart_shift_defaults: smartShiftDefaults,
     weekly_rest_days: riderRestDays,
@@ -1544,12 +1651,28 @@ app.get('/auth', (c) => {
 // 4. MAMA MBOGA & MICRO-SHOP DASHBOARD (GET /trader)
 // ------------------------------------------------------------------------------
 app.get('/trader', async (c) => {
-  const { username, isLoggedIn } = await getRequestContext(c);
+  const { supabase, userId, username, isLoggedIn } = await getRequestContext(c);
   const toast = c.req.query('toast') || '';
-  const traderConfig = getTraderConfig(c);
+  const traderCloudPrefs = await loadUserPreferences(supabase, userId);
+  const traderConfig = getTraderConfig(c, traderCloudPrefs?.trader_config_json);
   const traderLogs = getSavedTraderLogs(c);
   const traderCredits = getSavedTraderCredits(c);
   const userCurrency = getCookie(c, 'finatrack_currency') === 'USD' ? 'USD' : 'Ksh';
+  const todayTraderIso = new Date().toISOString().slice(0, 10);
+  const minSales = traderConfig.flex_sales_min_kes || Math.max(1500, traderConfig.default_restock_kes + traderConfig.daily_profit_target - 500);
+  const maxSales = Math.max(minSales, traderConfig.flex_sales_max_kes || minSales + 2000);
+  const traderDailyQuest = computeDailyQuest({
+    todayIso: todayTraderIso,
+    baseNetFloorKes: traderConfig.daily_profit_target,
+    fixedExpensesKes: traderConfig.default_restock_kes,
+    mode: traderConfig.sales_target_mode === 'FIXED' ? 'FIXED' : 'FLEX_RANDOM',
+    minGrossKes: minSales,
+    maxGrossKes: maxSales,
+    stepKes: 1,
+    userSeed: `trader:${userId || username || 'guest'}`,
+    rerollNonce: traderConfig.trader_quest_date === todayTraderIso ? Number(traderConfig.trader_quest_nonce || 0) : 0,
+    isRevealedToday: traderConfig.trader_quest_revealed_date === todayTraderIso,
+  });
 
   const html = renderTraderDashboard({
     username: username || 'Guest',
@@ -1557,6 +1680,7 @@ app.get('/trader', async (c) => {
     trader_config: traderConfig,
     trader_logs: traderLogs,
     trader_credits: traderCredits,
+    trader_daily_quest: traderDailyQuest,
     toast,
     current_currency: userCurrency,
   });
@@ -1630,6 +1754,7 @@ app.route('/', traderRoutes);
 app.route('/', salariedRoutes);
 app.route('/', exportRoutes);
 app.route('/', authRoutes);
+app.route('/', webhookRoutes);
 
 // Graceful Edge Error Boundary Handler
 app.onError((err, c) => {

@@ -2,7 +2,9 @@ import { Hono } from 'hono';
 import { getCookie, setCookie } from 'hono/cookie';
 import { AppEnv, getRequestContext, scopeQueryByOwner } from '../db/supabase';
 import { toDecimal } from '../utils/math';
-import { buildCookieOptions, parseSafeAmount, parseSafeDate, sanitizeText } from '../utils/security';
+import { buildCookieOptions, parseSafeAmount, parseSafeDate, sanitizeRedirectPath, sanitizeText } from '../utils/security';
+import { computeDailyQuest, DailyTargetMode } from '../utils/dailyQuest';
+import { saveUserPreferences } from '../utils/userPrefs';
 
 export const traderRoutes = new Hono<{ Bindings: AppEnv }>();
 
@@ -44,6 +46,12 @@ export interface TraderConfig {
   stall_name: string;
   market_location: string;
   till_number: string;
+  sales_target_mode?: DailyTargetMode;
+  flex_sales_min_kes?: number;
+  flex_sales_max_kes?: number;
+  trader_quest_revealed_date?: string;
+  trader_quest_nonce?: number;
+  trader_quest_date?: string;
 }
 
 export function getSavedTraderLogs(c: any): TraderCloseoutLog[] {
@@ -86,22 +94,32 @@ export function saveTraderCreditsCookie(c: any, credits: TraderCustomerCredit[])
   } catch (e) {}
 }
 
-export function getTraderConfig(c: any): TraderConfig {
+export function getTraderConfig(c: any, cloudConfig?: Record<string, any> | null): TraderConfig {
   const defaults: TraderConfig = {
     daily_profit_target: 1000,
     default_restock_kes: 3000,
     stall_name: 'Mama Mboga Fresh Groceries',
     market_location: 'Marikiti / City Market',
     till_number: '',
+    sales_target_mode: 'FLEX_RANDOM',
+    flex_sales_min_kes: 3500,
+    flex_sales_max_kes: 5500,
+    trader_quest_revealed_date: '',
+    trader_quest_nonce: 0,
+    trader_quest_date: '',
   };
+  let cookieParsed: Record<string, any> = {};
   try {
     const raw = getCookie(c, 'finatrack_trader_config') || '';
     if (raw) {
-      const parsed = JSON.parse(decodeURIComponent(raw));
-      return { ...defaults, ...parsed };
+      cookieParsed = JSON.parse(decodeURIComponent(raw));
     }
   } catch (e) {}
-  return defaults;
+  return {
+    ...defaults,
+    ...(cloudConfig && typeof cloudConfig === 'object' ? cloudConfig : {}),
+    ...cookieParsed,
+  };
 }
 
 export function saveTraderConfigCookie(c: any, config: TraderConfig): void {
@@ -276,18 +294,96 @@ traderRoutes.post('/trader/credit/delete/:id', async (c) => {
 // 3. UPDATE TRADER CONFIG
 // ------------------------------------------------------------------------------
 traderRoutes.post('/trader/config', async (c) => {
+  const { supabase, userId } = await getRequestContext(c);
   const body = await c.req.parseBody();
   const current = getTraderConfig(c);
 
+  const dailyProfitTarget = parseSafeAmount(body['daily_profit_target'], { fallback: current.daily_profit_target }) || current.daily_profit_target;
+  const defaultRestock = parseSafeAmount(body['default_restock_kes'], { fallback: current.default_restock_kes }) || current.default_restock_kes;
+  const minSales = Math.max(500, Math.round(parseSafeAmount(body['flex_sales_min_kes'], { min: 500, max: 500000, fallback: current.flex_sales_min_kes || Math.max(1500, defaultRestock + dailyProfitTarget - 500) })));
+  const maxSales = Math.max(minSales, Math.round(parseSafeAmount(body['flex_sales_max_kes'], { min: minSales, max: 1000000, fallback: current.flex_sales_max_kes || (minSales + 2000) })));
+  const rawMode = String(body['sales_target_mode'] || current.sales_target_mode || 'FLEX_RANDOM').toUpperCase();
+
   const updated: TraderConfig = {
-    daily_profit_target: parseSafeAmount(body['daily_profit_target'], { fallback: current.daily_profit_target }) || current.daily_profit_target,
-    default_restock_kes: parseSafeAmount(body['default_restock_kes'], { fallback: current.default_restock_kes }) || current.default_restock_kes,
+    ...current,
+    daily_profit_target: dailyProfitTarget,
+    default_restock_kes: defaultRestock,
     stall_name: sanitizeText(body['stall_name'] || current.stall_name, 100) || current.stall_name,
     market_location: sanitizeText(body['market_location'] || current.market_location, 100) || current.market_location,
     till_number: sanitizeText(body['till_number'], 30),
+    sales_target_mode: rawMode === 'FIXED' ? 'FIXED' : 'FLEX_RANDOM',
+    flex_sales_min_kes: minSales,
+    flex_sales_max_kes: maxSales,
   };
 
   saveTraderConfigCookie(c, updated);
+  await saveUserPreferences(supabase, userId, { trader_config_json: updated });
   return c.redirect('/trader?toast=Stall+and+Soko+settings+updated+successfully', 303);
+});
+
+// ------------------------------------------------------------------------------
+// 4. TRADER MYSTERY SALES CARD ACTIONS (reveal / reroll / toggle_mode)
+// ------------------------------------------------------------------------------
+traderRoutes.post('/trader/daily-quest/reroll', async (c) => {
+  const { supabase, userId } = await getRequestContext(c);
+  const body = (await c.req.parseBody().catch(() => ({}))) as Record<string, any>;
+  const action = String(body['action'] || 'reroll').trim().toLowerCase();
+  const returnTo = sanitizeRedirectPath(body['redirect_to'], '/trader');
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const current = getTraderConfig(c);
+
+  let nextMode: DailyTargetMode = current.sales_target_mode === 'FIXED' ? 'FIXED' : 'FLEX_RANDOM';
+  let nextRevealed = current.trader_quest_revealed_date || '';
+  let nextDate = current.trader_quest_date || '';
+  let nextNonce = Number(current.trader_quest_nonce || 0);
+
+  if (action === 'toggle_mode') {
+    nextMode = nextMode === 'FLEX_RANDOM' ? 'FIXED' : 'FLEX_RANDOM';
+  } else if (action === 'reveal') {
+    nextMode = 'FLEX_RANDOM';
+    nextRevealed = todayIso;
+  } else {
+    nextMode = 'FLEX_RANDOM';
+    nextNonce = nextDate === todayIso ? nextNonce + 1 : 1;
+    nextDate = todayIso;
+    nextRevealed = todayIso;
+  }
+
+  const updated: TraderConfig = {
+    ...current,
+    sales_target_mode: nextMode,
+    trader_quest_revealed_date: nextRevealed,
+    trader_quest_date: nextDate,
+    trader_quest_nonce: nextNonce,
+  };
+
+  saveTraderConfigCookie(c, updated);
+  await saveUserPreferences(supabase, userId, { trader_config_json: updated });
+
+  const minSales = updated.flex_sales_min_kes || Math.max(1500, updated.default_restock_kes + updated.daily_profit_target - 500);
+  const maxSales = Math.max(minSales, updated.flex_sales_max_kes || minSales + 2000);
+  const rolled = computeDailyQuest({
+    todayIso,
+    baseNetFloorKes: updated.daily_profit_target,
+    fixedExpensesKes: updated.default_restock_kes,
+    mode: nextMode,
+    minGrossKes: minSales,
+    maxGrossKes: maxSales,
+    stepKes: 1,
+    userSeed: `trader:${userId || 'guest'}`,
+    rerollNonce: nextDate === todayIso ? nextNonce : 0,
+    isRevealedToday: nextRevealed === todayIso,
+  });
+
+  const msg = action === 'reveal'
+    ? `🎴 Soko Mystery Sales Card flipped: Ksh ${rolled.today.grossTargetKes.toLocaleString()}!`
+    : action === 'toggle_mode'
+      ? nextMode === 'FIXED'
+        ? `🔒 Trader target switched to Fixed: Ksh ${rolled.today.grossTargetKes.toLocaleString()}/day`
+        : `🎴 Trader Mystery Sales Deck ON (Ksh ${minSales.toLocaleString()}–${maxSales.toLocaleString()})`
+      : `🎲 New Soko Sales Quest: Ksh ${rolled.today.grossTargetKes.toLocaleString()} (${rolled.today.tierIcon} ${rolled.today.tierBadge})!`;
+
+  const sep = returnTo.includes('?') ? '&' : '?';
+  return c.redirect(`${returnTo}${sep}toast=${encodeURIComponent(msg)}`, 303);
 });
 

@@ -419,12 +419,14 @@ export function parseSmartCommand(
 export function inferSmartShiftDefaults(
   riderLogs: any[] = [],
   strictSaverConfig: any = null,
-  activeBike: any = null
+  activeBike: any = null,
+  todayGrossTargetKes?: number
 ): SmartShiftDefaults {
   const isEv = String(activeBike?.power_type || '').toUpperCase() === 'ELECTRIC';
   const fallbackFuel = Number(strictSaverConfig?.fuel_allowance_kes ?? (isEv ? 300 : 500));
   const fallbackFood = Number(strictSaverConfig?.lunch_allowance_kes ?? 150);
   const fallbackAirtime = Number(strictSaverConfig?.airtime_allowance_kes ?? 50);
+  const fallbackGross = Number(todayGrossTargetKes || strictSaverConfig?.today_gross_target_kes || strictSaverConfig?.required_gross_kes || 1700);
 
   const recent = (Array.isArray(riderLogs) ? riderLogs : []).slice(0, 7);
   if (recent.length === 0) {
@@ -434,7 +436,7 @@ export function inferSmartShiftDefaults(
       airtimeSpent: fallbackAirtime,
       platform: 'Uber',
       avgKm: 110,
-      avgGross: Number(strictSaverConfig?.required_gross_kes || 1700),
+      avgGross: fallbackGross,
       startTime: '08:00',
       endTime: '19:00',
       sampleSize: 0,
@@ -451,7 +453,7 @@ export function inferSmartShiftDefaults(
   const foodSpent = avg(recent.map(r => Number(r.food_spent || 0)), fallbackFood);
   const airtimeSpent = avg(recent.map(r => Number(r.airtime_spent || 0)), fallbackAirtime);
   const avgKm = avg(recent.map(r => Number(r.km_driven || 0)).filter(k => k > 0), 110);
-  const avgGross = avg(recent.map(r => Number(r.total_earned || 0)).filter(g => g > 0), Number(strictSaverConfig?.required_gross_kes || 1700));
+  const avgGross = avg(recent.map(r => Number(r.total_earned || 0)).filter(g => g > 0), fallbackGross);
 
   // Most common platform
   const platCounts: Record<string, number> = {};

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'finatrack-v23';
+const CACHE_NAME = 'finatrack-v24';
 const STATIC_ASSETS = [
   '/manifest.json',
   '/static/icons/icon-192.png',
@@ -46,4 +46,45 @@ self.addEventListener('fetch', (event) => {
       });
     })
   );
+});
+
+// Notification click handler for Morning Flip & Evening Check-In nudges
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const targetUrl = (event.notification.data && event.notification.data.url) || '/rider#morning-quest-card';
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
+      for (const client of clientList) {
+        if ('focus' in client) {
+          if (client.navigate) {
+            return client.navigate(targetUrl).then((navClient) => (navClient || client).focus()).catch(() => client.focus());
+          }
+          return client.focus();
+        }
+      }
+      if (self.clients.openWindow) {
+        return self.clients.openWindow(targetUrl);
+      }
+    })
+  );
+});
+
+// Receive local nudge triggers from the app page
+self.addEventListener('message', (event) => {
+  const data = event.data || {};
+  if (data.type === 'SHOW_NUDGE' && self.registration && typeof self.registration.showNotification === 'function') {
+    const title = String(data.title || 'FinaTrack Daily Quest');
+    const body = String(data.body || 'Tap to check your Mystery Card!');
+    const url = String(data.url || '/rider#morning-quest-card');
+    const tag = String(data.tag || 'finatrack-nudge');
+    event.waitUntil(
+      self.registration.showNotification(title, {
+        body,
+        icon: '/static/icons/icon-192.png',
+        badge: '/static/icons/icon-192.png',
+        tag,
+        data: { url }
+      })
+    );
+  }
 });

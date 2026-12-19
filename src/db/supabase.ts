@@ -40,6 +40,7 @@ export const inMemoryStore: Record<string, any[]> = {
   maintenance_schedules: [],
   compliance_deadlines: [],
   bike_financings: [],
+  user_preferences: [],
   allocation_rules: [
     { id: '1', bucket_name: 'Ziidi MMF (Safaricom)', target_type: 'ACCOUNT', percentage: 20.0, icon: '📈', is_active: 1 },
     { id: '2', bucket_name: 'Lock / Sacco Savings', target_type: 'ACCOUNT', percentage: 20.0, icon: '🔒', is_active: 1 },
@@ -215,20 +216,27 @@ export function createMockClient() {
           mode = 'delete';
           return builder;
         },
-        upsert(values: any) {
+        upsert(values: any, opts?: { onConflict?: string }) {
           const list = Array.isArray(values) ? values : [values];
+          const conflictCols = opts?.onConflict
+            ? String(opts.onConflict).split(',').map((s) => s.trim()).filter(Boolean)
+            : [];
           const upserted: any[] = [];
           for (const val of list) {
             const item = {
               id: val.id || `mock-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
               ...val,
             };
-            const idx = inMemoryStore[table].findIndex(
-              (r) =>
+            const idx = inMemoryStore[table].findIndex((r) => {
+              if (conflictCols.length > 0) {
+                return conflictCols.every((col) => (r[col] ?? null) === (val[col] ?? null));
+              }
+              return (
                 r.category &&
                 r.category === val.category &&
                 (r.user_id ?? null) === (val.user_id ?? null)
-            );
+              );
+            });
             if (idx >= 0) {
               inMemoryStore[table][idx] = { ...inMemoryStore[table][idx], ...item };
               upserted.push(inMemoryStore[table][idx]);
@@ -238,6 +246,13 @@ export function createMockClient() {
             }
           }
           return {
+            select(_cols?: string) {
+              return {
+                single: async () => ({ data: upserted[0] || null, error: null }),
+                then: (resolve: any) => resolve({ data: upserted, error: null }),
+              };
+            },
+            single: async () => ({ data: upserted[0] || null, error: null }),
             then: (resolve: any) => resolve({ data: Array.isArray(values) ? upserted : upserted[0], error: null })
           };
         },

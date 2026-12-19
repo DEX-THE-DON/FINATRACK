@@ -209,6 +209,17 @@ CREATE TABLE IF NOT EXISTS allocation_rules (
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+-- ------------------------------------------------------------------------------
+-- 13. CLOUD-SYNCED USER PREFERENCES TABLE (MYSTERY DECK, TRADER CONFIG, WEBHOOK)
+-- ------------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS user_preferences (
+    user_id UUID PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
+    strict_saver_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+    trader_config_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+    webhook_nonce INTEGER NOT NULL DEFAULT 1,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
 -- ==============================================================================
 -- ROW LEVEL SECURITY (RLS) POLICIES
 -- Ensures each user only reads and modifies their own financial records
@@ -238,6 +249,8 @@ ALTER TABLE bike_financings ENABLE ROW LEVEL SECURITY;
 ALTER TABLE bike_financings FORCE ROW LEVEL SECURITY;
 ALTER TABLE allocation_rules ENABLE ROW LEVEL SECURITY;
 ALTER TABLE allocation_rules FORCE ROW LEVEL SECURITY;
+ALTER TABLE user_preferences ENABLE ROW LEVEL SECURITY;
+ALTER TABLE user_preferences FORCE ROW LEVEL SECURITY;
 
 -- Helper macro for RLS policies
 DO $$
@@ -248,7 +261,7 @@ BEGIN
         SELECT unnest(ARRAY[
             'accounts', 'transactions', 'goals', 'budgets', 'debts', 'bills',
             'bikes', 'rider_logs', 'maintenance_schedules', 'compliance_deadlines',
-            'bike_financings', 'allocation_rules'
+            'bike_financings', 'allocation_rules', 'user_preferences'
         ])
     LOOP
         EXECUTE format('
