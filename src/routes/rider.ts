@@ -14,6 +14,7 @@ import { HoldingPotConfig, normalizeHoldingPotConfig, computeSmartHoldingPot } f
 import { computeDailyQuest, CarryoverMode, DailyTargetMode, DEFAULT_FLEX_MAX_KES, DEFAULT_FLEX_MIN_KES, DEFAULT_FLEX_STEP_KES, getMondayIso } from '../utils/dailyQuest';
 import { loadUserPreferences, saveUserPreferences } from '../utils/userPrefs';
 import { buildCookieOptions, parseSafeAmount, parseSafeDate, parseSafeInt, sanitizeRedirectPath, sanitizeText } from '../utils/security';
+import { buildRiderAlarmsIcs, sanitizeAlarmTime } from '../utils/riderTools';
 
 export const riderRoutes = new Hono<{ Bindings: AppEnv }>();
 
@@ -1630,6 +1631,41 @@ riderRoutes.post('/rider/rest-day/toggle', async (c) => {
     ? `🛋️ Marked ${dateStr} as an Off / Rest Day! Weekly targets & pacing adapted.`
     : `🛵 Cleared off day for ${dateStr}! Active shift mode restored.`;
   return c.redirect(`/rider?toast=${encodeURIComponent(msg)}#shift-briefing-card`, 303);
+});
+
+// Download recurring phone alarm / calendar reminders (.ics) with AUDIO + DISPLAY VALARMs
+riderRoutes.get('/rider/alarms.ics', async (c) => {
+  const strictCfg = getStrictSaverConfig(c);
+  const amTime = sanitizeAlarmTime(c.req.query('am'), '07:00');
+  const midTime = sanitizeAlarmTime(c.req.query('mid'), '14:00');
+  const pmTime = sanitizeAlarmTime(c.req.query('pm'), '20:30');
+  const rawOff = c.req.query('off');
+  const preferredOffDay = rawOff ? String(rawOff).toUpperCase().trim() : (strictCfg.preferred_off_day || 'TUESDAY');
+  const rawTarget = Number(c.req.query('target'));
+  const targetKes = Number.isFinite(rawTarget) && rawTarget > 0 ? Math.round(rawTarget) : undefined;
+
+  let baseUrl = 'https://finatrack.pages.dev/rider#morning-quest-card';
+  try {
+    const reqUrl = new URL(c.req.url);
+    baseUrl = `${reqUrl.origin}/rider#morning-quest-card`;
+  } catch {
+    // keep default
+  }
+
+  const icsContent = buildRiderAlarmsIcs({
+    amTime,
+    midTime,
+    pmTime,
+    preferredOffDay,
+    targetKes,
+    baseUrl,
+  });
+
+  return c.body(icsContent, 200, {
+    'Content-Type': 'text/calendar; charset=utf-8',
+    'Content-Disposition': 'attachment; filename="finatrack-alarms.ics"',
+    'Cache-Control': 'no-store',
+  });
 });
 
 // ------------------------------------------------------------------------------

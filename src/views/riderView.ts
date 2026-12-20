@@ -3833,13 +3833,101 @@ export function renderRiderDashboard(data: any): string {
                             Hit ${Math.max(0, 2 - Number(quest_streak.cardsHitThisWeek || 0))} more card${(2 - Number(quest_streak.cardsHitThisWeek || 0)) === 1 ? '' : 's'} to unlock Bronze Chest &amp; 15% treat!
                         </span>`}
                     </div>` : `<div></div>`}
-                    <button type="button" id="quest-nudge-btn" onclick="toggleQuestNudges()" class="px-3 py-1.5 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-purple-500/40 text-purple-200 text-[11px] font-bold transition active:scale-95 shrink-0">
-                        🔔 Nudges: Off
-                    </button>
+                    <div class="flex flex-wrap items-center gap-2 shrink-0">
+                        <button type="button" id="quest-nudge-btn" onclick="toggleQuestNudges()" class="px-3 py-1.5 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-purple-500/40 text-purple-200 text-[11px] font-bold transition active:scale-95">
+                            ⏰ Phone Alarms: Off
+                        </button>
+                        <button type="button" onclick="toggleAlarmPanel()" class="px-3 py-1.5 rounded-xl bg-purple-900/70 hover:bg-purple-800 border border-purple-400/50 text-purple-100 text-[11px] font-bold transition active:scale-95">
+                            ⚙️ Set Alarm Times
+                        </button>
+                    </div>
+                </div>
+
+                <!-- ⏰ Phone Alarm & Reminder Center (PWA Web Alarms + Offline Calendar/Clock Sync) -->
+                <div id="rider-alarm-panel" class="hidden pt-3 border-t border-purple-700/50 space-y-3">
+                    <div class="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2">
+                        <div>
+                            <h4 class="text-xs font-black uppercase tracking-wider text-amber-300">⏰ Phone Alarm &amp; Reminder Schedule</h4>
+                            <p class="text-[11px] text-purple-200/85">Plays an alarm chime, vibrates &amp; shows a lock-screen reminder with Snooze. Sync to your phone Calendar or Clock app so it rings offline even when the app is closed.</p>
+                        </div>
+                        <label class="inline-flex items-center gap-1.5 text-[11px] font-bold text-purple-100 shrink-0 cursor-pointer">
+                            <input type="checkbox" id="alarm-sound-enabled" checked class="rounded border-purple-500 bg-slate-900 text-amber-400 focus:ring-amber-400">
+                            <span>🔊 Alarm Chime</span>
+                        </label>
+                    </div>
+
+                    <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+                        <div class="p-2.5 rounded-xl bg-slate-950/90 border border-purple-500/40 flex items-center justify-between gap-2">
+                            <label class="flex items-center gap-2 font-bold text-purple-100 cursor-pointer min-w-0">
+                                <input type="checkbox" id="alarm-am-enabled" checked class="rounded border-purple-500 bg-slate-900 text-emerald-400 focus:ring-emerald-400">
+                                <span class="truncate">☀️ Morning Flip</span>
+                            </label>
+                            <input type="time" id="alarm-am-time" value="07:00" onchange="updateAlarmSyncLinks()" class="px-2 py-1 rounded-lg bg-slate-900 border border-purple-500/40 text-amber-300 font-mono font-bold text-xs">
+                        </div>
+                        <div class="p-2.5 rounded-xl bg-slate-950/90 border border-cyan-500/40 flex items-center justify-between gap-2">
+                            <label class="flex items-center gap-2 font-bold text-cyan-100 cursor-pointer min-w-0">
+                                <input type="checkbox" id="alarm-mid-enabled" checked class="rounded border-cyan-500 bg-slate-900 text-emerald-400 focus:ring-emerald-400">
+                                <span class="truncate">⚡ Mid-Shift Check</span>
+                            </label>
+                            <input type="time" id="alarm-mid-time" value="14:00" onchange="updateAlarmSyncLinks()" class="px-2 py-1 rounded-lg bg-slate-900 border border-cyan-500/40 text-cyan-300 font-mono font-bold text-xs">
+                        </div>
+                        <div class="p-2.5 rounded-xl bg-slate-950/90 border border-amber-500/40 flex items-center justify-between gap-2">
+                            <label class="flex items-center gap-2 font-bold text-amber-100 cursor-pointer min-w-0">
+                                <input type="checkbox" id="alarm-pm-enabled" checked class="rounded border-amber-500 bg-slate-900 text-emerald-400 focus:ring-emerald-400">
+                                <span class="truncate">🌙 Evening Log</span>
+                            </label>
+                            <input type="time" id="alarm-pm-time" value="20:30" onchange="updateAlarmSyncLinks()" class="px-2 py-1 rounded-lg bg-slate-900 border border-amber-500/40 text-amber-300 font-mono font-bold text-xs">
+                        </div>
+                    </div>
+
+                    <div class="flex flex-wrap items-center gap-2">
+                        <button type="button" onclick="saveAlarmPrefsAndEnable()" class="px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-black transition active:scale-95 shadow-sm">
+                            💾 Save &amp; Enable Alarms
+                        </button>
+                        <button type="button" onclick="triggerRiderAlarm('⏰ FinaTrack Alarm Test', 'Your alarm chime, vibration & lock-screen reminder are working!', '/rider#morning-quest-card', 'finatrack-test-alarm', true)" class="px-3.5 py-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/60 text-amber-200 text-xs font-extrabold transition active:scale-95">
+                            🔊 Test Alarm Ring
+                        </button>
+                        <span id="alarm-save-status" class="text-[11px] font-bold text-emerald-300"></span>
+                    </div>
+
+                    <!-- Offline Lock-Screen Phone Alarms Strip -->
+                    <div class="p-3 rounded-xl bg-slate-950/90 border border-indigo-500/40 space-y-2">
+                        <div class="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2">
+                            <span class="text-[10px] font-black uppercase tracking-wider text-indigo-300">📴 Offline Lock-Screen Phone Alarms (Works Even When Browser Is Closed)</span>
+                            <a id="alarm-ics-download-link" href="/rider/alarms.ics?am=07:00&amp;mid=14:00&amp;pm=20:30&amp;off=${encodeURIComponent(preferredOffDay)}&amp;target=${Math.round(activeTodayGrossTarget)}" class="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-black transition active:scale-95 shrink-0">
+                                📅 Add to Phone Calendar / Reminders (.ics)
+                            </a>
+                        </div>
+                        <div class="flex flex-wrap items-center gap-2 text-[11px]">
+                            <span class="text-slate-400 font-semibold">⏰ Set in Android Clock:</span>
+                            <a id="alarm-clock-am" href="intent:#Intent;action=android.intent.action.SET_ALARM;i.android.intent.extra.alarm.HOUR=7;i.android.intent.extra.alarm.MINUTES=0;S.android.intent.extra.alarm.MESSAGE=FinaTrack%20Morning%20Card;end" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-amber-200 font-bold">7:00 AM</a>
+                            <a id="alarm-clock-mid" href="intent:#Intent;action=android.intent.action.SET_ALARM;i.android.intent.extra.alarm.HOUR=14;i.android.intent.extra.alarm.MINUTES=0;S.android.intent.extra.alarm.MESSAGE=FinaTrack%20Mid-Shift%20Check;end" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-cyan-200 font-bold">2:00 PM</a>
+                            <a id="alarm-clock-pm" href="intent:#Intent;action=android.intent.action.SET_ALARM;i.android.intent.extra.alarm.HOUR=20;i.android.intent.extra.alarm.MINUTES=30;S.android.intent.extra.alarm.MESSAGE=FinaTrack%20Evening%20Shift%20Log;end" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-emerald-200 font-bold">8:30 PM</a>
+                        </div>
+                    </div>
                 </div>
             </div>
             `;
             })() : ''}
+
+            <!-- 🔔 Fixed Alarm Ringing Banner (Active PWA Alarm Popup with Snooze/Dismiss) -->
+            <div id="rider-alarm-ring-modal" class="hidden fixed top-3 left-1/2 -translate-x-1/2 z-[100] w-[calc(100vw-1.5rem)] max-w-md p-4 rounded-2xl bg-gradient-to-r from-amber-500 via-orange-500 to-rose-500 text-slate-950 shadow-2xl border-2 border-white/80">
+                <div class="flex items-start justify-between gap-3">
+                    <div class="space-y-0.5 min-w-0">
+                        <p id="rider-alarm-ring-title" class="text-sm font-black truncate">⏰ FinaTrack Alarm</p>
+                        <p id="rider-alarm-ring-body" class="text-xs font-bold text-slate-900/90 leading-snug"></p>
+                    </div>
+                    <span class="text-2xl animate-bounce shrink-0">🔔</span>
+                </div>
+                <div class="mt-3 flex items-center gap-2">
+                    <button type="button" onclick="snoozeActiveAlarm(15)" class="flex-1 px-3 py-2 rounded-xl bg-slate-950 text-amber-300 text-xs font-black hover:bg-slate-900 active:scale-95 transition">
+                        ⏰ Snooze 15m
+                    </button>
+                    <button type="button" onclick="dismissActiveAlarm()" class="flex-1 px-3 py-2 rounded-xl bg-white/95 text-slate-950 text-xs font-black hover:bg-white active:scale-95 transition">
+                        ✅ Dismiss
+                    </button>
+                </div>
+            </div>
 
             <!-- 🛵 LIVE ON-ROAD SHIFT MODE (Glove-Friendly Quick Tap Counter) -->
             <div id="live-shift-card" class="p-4 sm:p-5 rounded-2xl bg-slate-950/90 border border-cyan-500/50 shadow-lg space-y-3">
@@ -3886,6 +3974,23 @@ export function renderRiderDashboard(data: any): string {
                     <button type="button" onclick="tapLiveShift('food', 150)" class="px-3 py-2.5 rounded-xl bg-rose-950/80 hover:bg-rose-900 border border-rose-500/50 text-rose-200 text-xs font-black active:scale-95 transition">-Lunch 150</button>
                     <button type="button" onclick="tapLiveShift('airtime', 50)" class="px-3 py-2.5 rounded-xl bg-rose-950/80 hover:bg-rose-900 border border-rose-500/50 text-rose-200 text-xs font-black active:scale-95 transition">-Airtime 50</button>
                     <button type="button" onclick="undoLiveShiftTap()" class="px-3 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 text-xs font-bold active:scale-95 transition">↺ Undo</button>
+                </div>
+
+                <!-- 📸 Temporary On-Device Screenshot / Photo Earnings Scanner (Never Saved) -->
+                <div class="pt-2.5 border-t border-cyan-500/25 space-y-2">
+                    <div class="flex flex-wrap items-center gap-2">
+                        <input type="file" id="live-shift-ocr-file" accept="image/*" class="hidden">
+                        <input type="file" id="live-shift-ocr-camera" accept="image/*" capture="environment" class="hidden">
+                        <button type="button" onclick="triggerLiveShiftScan(false)" class="px-3.5 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-black transition active:scale-95 shadow-sm">
+                            📸 Scan Screenshot
+                        </button>
+                        <button type="button" onclick="triggerLiveShiftScan(true)" class="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-black transition active:scale-95 shadow-sm">
+                            📷 Snap Photo
+                        </button>
+                        <span class="text-[10px] font-semibold text-slate-400">🔒 Temporary scan only — read on your device &amp; immediately discarded (never saved).</span>
+                    </div>
+                    <p id="live-shift-scan-status" class="hidden text-xs font-bold text-cyan-300"></p>
+                    <div id="live-shift-scan-result" class="hidden p-3 rounded-xl bg-slate-900/95 border border-cyan-500/50 space-y-2.5"></div>
                 </div>
             </div>
 
@@ -7412,7 +7517,10 @@ export function renderRiderDashboard(data: any): string {
             var s = loadLiveShift();
             if (!Array.isArray(s.history) || s.history.length === 0) return;
             var last = s.history.pop();
-            if (last.field === 'gross') {
+            if (last.field === 'gross_set') {
+                s.gross = Math.max(0, Number(last.prevGross) || 0);
+                s.trips = Math.max(0, Number(last.prevTrips) || 0);
+            } else if (last.field === 'gross') {
                 s.gross = Math.max(0, (Number(s.gross) || 0) - last.amount);
                 s.trips = Math.max(0, (Number(s.trips) || 0) - 1);
             } else if (last.field === 'fuel') {
@@ -7494,16 +7602,503 @@ export function renderRiderDashboard(data: any): string {
         window.startVoiceSmartEntry = startVoiceSmartEntry;
 
         // ------------------------------------------------------------------
-        // 🔔 MORNING FLIP & EVENING CHECK-IN NUDGES
+        // 📸 TEMPORARY ON-DEVICE SCREENSHOT / PHOTO EARNINGS SCANNER
+        // Image is read in browser RAM via canvas + Tesseract.js and wiped immediately.
+        // Zero images are uploaded or stored anywhere.
+        // ------------------------------------------------------------------
+        var _lastScanMeta = { platform: 'Detected', tripsCount: null };
+
+        function triggerLiveShiftScan(useCamera) {
+            var el = document.getElementById(useCamera ? 'live-shift-ocr-camera' : 'live-shift-ocr-file');
+            if (el) el.click();
+        }
+        window.triggerLiveShiftScan = triggerLiveShiftScan;
+
+        function clearLiveShiftScanResult() {
+            var resEl = document.getElementById('live-shift-scan-result');
+            var statusEl = document.getElementById('live-shift-scan-status');
+            if (resEl) {
+                while (resEl.firstChild) resEl.removeChild(resEl.firstChild);
+                resEl.classList.add('hidden');
+            }
+            if (statusEl) {
+                statusEl.textContent = '';
+                statusEl.classList.add('hidden');
+            }
+            _lastScanMeta = { platform: 'Detected', tripsCount: null };
+        }
+        window.clearLiveShiftScanResult = clearLiveShiftScanResult;
+
+        function parseScanAmountNum(raw) {
+            var clean = String(raw || '').replace(/\\s+/g, '');
+            if (/^\\d{1,3}(,\\d{3})+(\\.\\d{1,2})?$/.test(clean)) clean = clean.replace(/,/g, '');
+            else if (/^\\d{1,3}(\\.\\d{3})+(,\\d{1,2})?$/.test(clean)) clean = clean.replace(/\\./g, '').replace(',', '.');
+            else clean = clean.replace(/,/g, '');
+            var n = parseFloat(clean);
+            return isFinite(n) ? Math.round(n * 100) / 100 : 0;
+        }
+
+        function scoreScanContext(ctx, hasCurr, isNeg) {
+            var lower = String(ctx || '').toLowerCase();
+            var score = 0;
+            if (/\\btoday(?:'s|s)?\\b/.test(lower)) score += 45;
+            if (/\\bearnings?\\b|\\bearned\\b/.test(lower)) score += 50;
+            if (/\\btotal\\b/.test(lower)) score += 20;
+            if (/\\bgross\\b|\\bfare(?:s)?\\b|\\brevenue\\b|\\bincome\\b|\\bshift\\b/.test(lower)) score += 25;
+            if (/\\bnet\\b/.test(lower)) score += 15;
+            if (/\\breceived\\b/.test(lower)) score += 20;
+            if (hasCurr) score += 15;
+
+            if (/cash\\s+collected/.test(lower)) score -= 35;
+            else if (/\\bcash\\b/.test(lower) && !/\\bearnings?\\b/.test(lower)) score -= 35;
+            if (/m-?pesa\\s+balance|\\bbalance\\b|\\bwallet\\b/.test(lower)) score -= 55;
+            if (/\\bowed\\b|\\bdebt\\b|\\bcommission\\b|\\bfee(?:s)?\\b|transaction\\s+cost|\\bdeduction\\b|\\bservice\\s+fee\\b/.test(lower)) score -= 60;
+            if (/\\btarget\\b|\\bgoal\\b|\\bquest\\b|daily\\s+limit|\\blimit\\b|\\bwithdraw(?:al)?\\b|\\bpayout\\b|\\bpromotion\\b|\\bpromo\\b/.test(lower)) score -= 50;
+            if (isNeg) score -= 70;
+            return score;
+        }
+
+        function parseEarningsScreenshotClient(rawOcrText) {
+            var text = String(rawOcrText || '');
+            var lowerAll = text.toLowerCase();
+            var platform = 'Detected';
+            if (/\\bm-?pesa\\b|\\bsafaricom\\b/.test(lowerAll)) platform = 'M-Pesa';
+            else if (/\\buber\\b/.test(lowerAll)) platform = 'Uber';
+            else if (/\\bbolt\\b/.test(lowerAll)) platform = 'Bolt';
+            else if (/\\bglovo\\b/.test(lowerAll)) platform = 'Glovo';
+            else if (/\\blittle\\b/.test(lowerAll)) platform = 'Little';
+
+            var tripsCount = null;
+            var tp1 = text.match(/\\b(\\d{1,3})\\s*(?:trips?|rides?|deliveries|orders?|completed)\\b/i);
+            var tp2 = text.match(/\\b(?:trips?|rides?|deliveries|orders?)\\s*[:\\-]?\\s*(\\d{1,3})\\b/i);
+            var tpVal = tp1 ? Number(tp1[1]) : (tp2 ? Number(tp2[1]) : 0);
+            if (tpVal >= 1 && tpVal <= 200) tripsCount = tpVal;
+
+            var lines = text.split(/\\r?\\n+/).map(function(l) { return l.trim(); }).filter(function(l) { return l.length > 0; });
+            var bestMap = {};
+            var currRe = /(-)?\\s*(?:K(?:sh|ES|Sh|5h|E5)|Sh)\\.?\\s*([0-9]{1,3}(?:[,.][0-9]{3})*(?:\\.[0-9]{1,2})?|[0-9]+(?:\\.[0-9]{1,2})?)/gi;
+            var standRe = /(-)?\\b([0-9]{1,3}(?:,[0-9]{3})+(?:\\.[0-9]{1,2})?|[0-9]{2,6}(?:\\.[0-9]{1,2})?)\\b/g;
+            var earnRe = /\\b(today|earnings?|earned|total|gross|fare|revenue|income|shift|net|received)\\b/i;
+            var negLabelRe = /\\b(balance|wallet|owed|debt|commission|fee|target|goal|quest|withdraw|payout|cash\\s+collected|transaction\\s+cost)\\b/i;
+
+            var consider = function(amt, label, score) {
+                if (!isFinite(amt) || amt < 20 || amt > 100000) return;
+                var key = String(Math.round(amt));
+                if (!bestMap[key] || score > bestMap[key].score) {
+                    bestMap[key] = { amount: amt, label: String(label || '').slice(0, 60), score: score };
+                }
+            };
+
+            for (var i = 0; i < lines.length; i++) {
+                var line = lines[i];
+                var prev = i > 0 ? lines[i - 1] : '';
+                var ctx = negLabelRe.test(line) ? line : (prev + ' ' + line).trim();
+                var foundCurr = false;
+                currRe.lastIndex = 0;
+                var m;
+                while ((m = currRe.exec(line)) !== null) {
+                    foundCurr = true;
+                    consider(parseScanAmountNum(m[2]), ctx.replace(/\\s+/g, ' ').trim(), scoreScanContext(ctx, true, Boolean(m[1])));
+                }
+                if (!foundCurr && (earnRe.test(line) || (earnRe.test(prev) && !negLabelRe.test(line)))) {
+                    standRe.lastIndex = 0;
+                    var sm;
+                    while ((sm = standRe.exec(line)) !== null) {
+                        var before = line.slice(Math.max(0, sm.index - 10), sm.index);
+                        var after = line.slice(sm.index + sm[0].length, sm.index + sm[0].length + 14);
+                        var digits = sm[2].replace(/\\D/g, '');
+                        if (/[\\/:]\\s*$/.test(before) || /^\\s*[\\/:]/.test(after)) continue;
+                        if (/^(07|01|254)\\d{6,}$/.test(digits)) continue;
+                        if (/^20[2-3]\\d$/.test(digits) && !/ksh|kes|k5h|ke5|sh/i.test(before)) continue;
+                        if (/^\\s*(?:trips?|rides?|deliveries|orders?|hrs?|hours?|mins?|min|km|kms|%)\\b/i.test(after)) continue;
+                        consider(parseScanAmountNum(sm[2]), ctx.replace(/\\s+/g, ' ').trim(), scoreScanContext(ctx, false, Boolean(sm[1])));
+                    }
+                }
+            }
+
+            var list = Object.keys(bestMap).map(function(k) { return bestMap[k]; }).sort(function(a, b) {
+                return b.score !== a.score ? b.score - a.score : b.amount - a.amount;
+            });
+            var top = null;
+            for (var j = 0; j < list.length; j++) {
+                if (list[j].score >= 10) { top = list[j]; break; }
+            }
+            if (!top && list.length > 0) top = list[0];
+            var confidence = top && top.score >= 55 ? 'HIGH' : (top && top.score >= 20 ? 'MEDIUM' : 'LOW');
+            return {
+                platform: platform,
+                grossKes: top ? top.amount : null,
+                tripsCount: tripsCount,
+                candidates: list.slice(0, 4),
+                confidence: confidence
+            };
+        }
+
+        function updateScanRemainingPreview() {
+            var amtEl = document.getElementById('scan-detected-amount');
+            var remBox = document.getElementById('scan-remaining-preview');
+            if (!amtEl || !remBox) return;
+            var scanned = Math.max(0, Number(amtEl.value) || 0);
+            var target = Number(typeof STRICT_TODAY_GROSS_TARGET !== 'undefined' ? STRICT_TODAY_GROSS_TARGET : 0) || 1700;
+            var diff = target - scanned;
+            if (diff <= 0) {
+                remBox.className = 'text-xs sm:text-sm font-black text-emerald-300';
+                remBox.textContent = '🎉 CARD CRUSHED! +Ksh ' + Math.round(Math.abs(diff)).toLocaleString() + ' extra above your Ksh ' + target.toLocaleString() + ' target!';
+            } else {
+                remBox.className = 'text-xs sm:text-sm font-black text-amber-300';
+                remBox.textContent = 'Remaining to hit Ksh ' + target.toLocaleString() + ' card: Ksh ' + Math.round(diff).toLocaleString() + ' left';
+            }
+        }
+        window.updateScanRemainingPreview = updateScanRemainingPreview;
+
+        function applyScannedGross(mode) {
+            var amtEl = document.getElementById('scan-detected-amount');
+            var scanned = Math.max(0, Number(amtEl ? amtEl.value : 0) || 0);
+            if (scanned <= 0) return;
+
+            var s = loadLiveShift();
+            if (!s.active) {
+                var now = new Date();
+                s.active = true;
+                s.startTs = s.startTs || now.getTime();
+                s.startTime = s.startTime || fmtHHMM(now);
+            }
+            if (!Array.isArray(s.history)) s.history = [];
+            var prevGross = Number(s.gross) || 0;
+            var prevTrips = Number(s.trips) || 0;
+            s.history.push({ field: 'gross_set', prevGross: prevGross, prevTrips: prevTrips, amount: scanned });
+            if (s.history.length > 60) s.history.shift();
+
+            s.gross = mode === 'ADD' ? Math.round((prevGross + scanned) * 100) / 100 : Math.round(scanned * 100) / 100;
+            if (_lastScanMeta.tripsCount && _lastScanMeta.tripsCount > 0) {
+                s.trips = mode === 'ADD' ? prevTrips + _lastScanMeta.tripsCount : Math.max(prevTrips, _lastScanMeta.tripsCount);
+            }
+            saveLiveShift(s);
+            renderLiveShift();
+            clearLiveShiftScanResult();
+
+            var statusEl = document.getElementById('live-shift-scan-status');
+            if (statusEl) {
+                statusEl.classList.remove('hidden');
+                statusEl.textContent = '✅ Updated live gross to Ksh ' + Number(s.gross).toLocaleString() + ' (picture was never saved).';
+            }
+        }
+        window.applyScannedGross = applyScannedGross;
+
+        function renderScanResultCard(parsed) {
+            var resEl = document.getElementById('live-shift-scan-result');
+            if (!resEl) return;
+            while (resEl.firstChild) resEl.removeChild(resEl.firstChild);
+
+            _lastScanMeta = { platform: parsed.platform || 'Detected', tripsCount: parsed.tripsCount || null };
+
+            var header = document.createElement('div');
+            header.className = 'flex flex-wrap items-center justify-between gap-2';
+            var title = document.createElement('span');
+            title.className = 'text-xs font-black text-cyan-200';
+            var tripsTxt = parsed.tripsCount ? (' • ' + parsed.tripsCount + ' trips') : '';
+            title.textContent = '📸 ' + parsed.platform + ' Scan (' + parsed.confidence + ' confidence)' + tripsTxt;
+            header.appendChild(title);
+
+            var discardTop = document.createElement('button');
+            discardTop.type = 'button';
+            discardTop.className = 'text-[11px] font-bold text-slate-400 hover:text-rose-300';
+            discardTop.textContent = '✕ Discard';
+            discardTop.onclick = clearLiveShiftScanResult;
+            header.appendChild(discardTop);
+            resEl.appendChild(header);
+
+            var inputRow = document.createElement('div');
+            inputRow.className = 'flex flex-wrap items-center gap-2';
+            var lbl = document.createElement('label');
+            lbl.className = 'text-[11px] font-bold text-slate-300';
+            lbl.textContent = 'Detected Gross (Ksh):';
+            inputRow.appendChild(lbl);
+
+            var amtInput = document.createElement('input');
+            amtInput.type = 'number';
+            amtInput.step = 'any';
+            amtInput.min = '0';
+            amtInput.id = 'scan-detected-amount';
+            amtInput.value = parsed.grossKes !== null ? String(parsed.grossKes) : '';
+            amtInput.placeholder = 'Enter amount';
+            amtInput.className = 'w-32 px-2.5 py-1.5 rounded-lg bg-slate-950 border border-cyan-500/60 text-white font-black text-sm';
+            amtInput.addEventListener('input', updateScanRemainingPreview);
+            inputRow.appendChild(amtInput);
+            resEl.appendChild(inputRow);
+
+            var remBox = document.createElement('p');
+            remBox.id = 'scan-remaining-preview';
+            remBox.className = 'text-xs sm:text-sm font-black text-amber-300';
+            resEl.appendChild(remBox);
+
+            if (Array.isArray(parsed.candidates) && parsed.candidates.length > 1) {
+                var pillsWrap = document.createElement('div');
+                pillsWrap.className = 'flex flex-wrap items-center gap-1.5';
+                var pLbl = document.createElement('span');
+                pLbl.className = 'text-[10px] font-bold text-slate-400';
+                pLbl.textContent = 'Other amounts found:';
+                pillsWrap.appendChild(pLbl);
+                parsed.candidates.forEach(function(c) {
+                    var b = document.createElement('button');
+                    b.type = 'button';
+                    b.className = 'px-2 py-0.5 rounded-full bg-slate-800 hover:bg-cyan-900 border border-slate-600 text-[10px] font-bold text-cyan-200';
+                    b.textContent = 'Ksh ' + Number(c.amount).toLocaleString();
+                    b.onclick = function() {
+                        amtInput.value = String(c.amount);
+                        updateScanRemainingPreview();
+                    };
+                    pillsWrap.appendChild(b);
+                });
+                resEl.appendChild(pillsWrap);
+            }
+
+            var btnRow = document.createElement('div');
+            btnRow.className = 'flex flex-wrap gap-2 pt-1';
+            var setBtn = document.createElement('button');
+            setBtn.type = 'button';
+            setBtn.className = 'px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-black transition active:scale-95';
+            setBtn.textContent = '✅ Set as Today\\'s Total';
+            setBtn.onclick = function() { applyScannedGross('REPLACE'); };
+            btnRow.appendChild(setBtn);
+
+            var addBtn = document.createElement('button');
+            addBtn.type = 'button';
+            addBtn.className = 'px-3.5 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-black transition active:scale-95';
+            addBtn.textContent = '➕ Add to Total';
+            addBtn.onclick = function() { applyScannedGross('ADD'); };
+            btnRow.appendChild(addBtn);
+
+            var discBtn = document.createElement('button');
+            discBtn.type = 'button';
+            discBtn.className = 'px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 text-xs font-bold';
+            discBtn.textContent = '✕ Discard';
+            discBtn.onclick = clearLiveShiftScanResult;
+            btnRow.appendChild(discBtn);
+
+            resEl.appendChild(btnRow);
+            resEl.classList.remove('hidden');
+            updateScanRemainingPreview();
+        }
+
+        async function handleLiveShiftScanFile(file) {
+            var statusEl = document.getElementById('live-shift-scan-status');
+            var fileInp = document.getElementById('live-shift-ocr-file');
+            var camInp = document.getElementById('live-shift-ocr-camera');
+            if (!file) return;
+            if (!file.type || !/^image\\//i.test(file.type)) {
+                if (statusEl) { statusEl.classList.remove('hidden'); statusEl.textContent = '⚠️ Please choose an image screenshot or photo.'; }
+                return;
+            }
+            if (file.size > 15 * 1024 * 1024) {
+                if (statusEl) { statusEl.classList.remove('hidden'); statusEl.textContent = '⚠️ Image too large (max 15 MB).'; }
+                return;
+            }
+
+            if (statusEl) {
+                statusEl.classList.remove('hidden');
+                statusEl.textContent = '🔍 Preparing temporary scan on your device...';
+            }
+
+            var objUrl = null;
+            var canvas = document.createElement('canvas');
+            var ctx = null;
+            try {
+                objUrl = URL.createObjectURL(file);
+                var img = await new Promise(function(resolve, reject) {
+                    var im = new Image();
+                    im.onload = function() { resolve(im); };
+                    im.onerror = function() { reject(new Error('Could not read image')); };
+                    im.src = objUrl;
+                });
+                URL.revokeObjectURL(objUrl);
+                objUrl = null;
+                if (fileInp) fileInp.value = '';
+                if (camInp) camInp.value = '';
+
+                var maxW = 1200;
+                var scale = img.naturalWidth > maxW ? (maxW / img.naturalWidth) : 1;
+                canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+                canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+                ctx = canvas.getContext('2d');
+                if (ctx) {
+                    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+                    // Convert to high-contrast grayscale in memory for sharper OCR on dark/light driver apps
+                    var imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+                    var d = imgData.data;
+                    for (var i = 0; i < d.length; i += 4) {
+                        var lum = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+                        var v = lum > 140 ? Math.min(255, lum * 1.15) : Math.max(0, lum * 0.85);
+                        d[i] = v; d[i + 1] = v; d[i + 2] = v;
+                    }
+                    ctx.putImageData(imgData, 0, 0);
+                }
+
+                var Tesseract = await loadGloveboxTesseract();
+                var result = await Tesseract.recognize(canvas, 'eng', {
+                    logger: function(m) {
+                        if (statusEl && m && m.status === 'recognizing text' && typeof m.progress === 'number') {
+                            statusEl.textContent = '🔍 Scanning picture on your phone... ' + Math.round(m.progress * 100) + '%';
+                        }
+                    }
+                });
+                var ocrText = result && result.data && result.data.text ? String(result.data.text) : '';
+                var parsed = parseEarningsScreenshotClient(ocrText);
+                if (statusEl) {
+                    statusEl.textContent = parsed.grossKes !== null
+                        ? '✅ Found Ksh ' + Number(parsed.grossKes).toLocaleString() + ' — image discarded from memory.'
+                        : '⚠️ Could not spot a clear total — enter it below (image discarded).';
+                }
+                renderScanResultCard(parsed);
+            } catch (err) {
+                if (statusEl) {
+                    statusEl.classList.remove('hidden');
+                    statusEl.textContent = '⚠️ On-device scan failed — please check your connection once to load OCR, or tap amounts manually.';
+                }
+            } finally {
+                if (objUrl) { try { URL.revokeObjectURL(objUrl); } catch (e) {} }
+                if (fileInp) fileInp.value = '';
+                if (camInp) camInp.value = '';
+                canvas.width = 0;
+                canvas.height = 0;
+                ctx = null;
+            }
+        }
+
+        // ------------------------------------------------------------------
+        // ⏰ PHONE ALARM & REMINDER CENTER (Chime + Vibrate + Snooze + Offline Sync)
         // ------------------------------------------------------------------
         var NUDGES_KEY = 'finatrack_nudges_enabled';
+        var ALARM_PREFS_KEY = 'finatrack_alarm_prefs_v1';
         var NUDGE_SENT_PREFIX = 'finatrack_nudge_sent_';
+        var RIDER_OFF_DAY = ${safeJsonForScript(preferredOffDay)};
+        var _activeAlarmCtx = { title: '', body: '', url: '/rider#morning-quest-card', tag: 'finatrack-alarm' };
+        var _snoozeTimeout = null;
+        var _alarmCheckInterval = null;
+
+        function getDefaultAlarmPrefs() {
+            return {
+                amEnabled: true,
+                amTime: '07:00',
+                midEnabled: true,
+                midTime: '14:00',
+                pmEnabled: true,
+                pmTime: '20:30',
+                soundEnabled: true
+            };
+        }
+
+        function loadAlarmPrefs() {
+            var d = getDefaultAlarmPrefs();
+            try {
+                var raw = localStorage.getItem(ALARM_PREFS_KEY);
+                if (raw) {
+                    var p = JSON.parse(raw);
+                    if (p && typeof p === 'object') {
+                        d.amEnabled = p.amEnabled !== false;
+                        d.amTime = /^\\d{2}:\\d{2}$/.test(String(p.amTime || '')) ? p.amTime : d.amTime;
+                        d.midEnabled = p.midEnabled !== false;
+                        d.midTime = /^\\d{2}:\\d{2}$/.test(String(p.midTime || '')) ? p.midTime : d.midTime;
+                        d.pmEnabled = p.pmEnabled !== false;
+                        d.pmTime = /^\\d{2}:\\d{2}$/.test(String(p.pmTime || '')) ? p.pmTime : d.pmTime;
+                        d.soundEnabled = p.soundEnabled !== false;
+                    }
+                }
+            } catch (e) {}
+            return d;
+        }
+
+        function saveAlarmPrefs(prefs) {
+            try { localStorage.setItem(ALARM_PREFS_KEY, JSON.stringify(prefs)); } catch (e) {}
+        }
+
+        function format12h(hhmm) {
+            var parts = String(hhmm || '07:00').split(':');
+            var h = Number(parts[0]) || 0;
+            var m = Number(parts[1]) || 0;
+            var ampm = h >= 12 ? 'PM' : 'AM';
+            var h12 = h % 12 === 0 ? 12 : h % 12;
+            return h12 + ':' + String(m).padStart(2, '0') + ' ' + ampm;
+        }
+
+        function buildAndroidClockIntent(hhmm, msg) {
+            var parts = String(hhmm || '07:00').split(':');
+            var h = Math.min(23, Math.max(0, Number(parts[0]) || 0));
+            var m = Math.min(59, Math.max(0, Number(parts[1]) || 0));
+            return 'intent:#Intent;action=android.intent.action.SET_ALARM;i.android.intent.extra.alarm.HOUR=' + h + ';i.android.intent.extra.alarm.MINUTES=' + m + ';S.android.intent.extra.alarm.MESSAGE=' + encodeURIComponent(msg) + ';end';
+        }
+
+        function updateAlarmSyncLinks() {
+            var amEl = document.getElementById('alarm-am-time');
+            var midEl = document.getElementById('alarm-mid-time');
+            var pmEl = document.getElementById('alarm-pm-time');
+            var am = amEl && /^\\d{2}:\\d{2}$/.test(amEl.value) ? amEl.value : '07:00';
+            var mid = midEl && /^\\d{2}:\\d{2}$/.test(midEl.value) ? midEl.value : '14:00';
+            var pm = pmEl && /^\\d{2}:\\d{2}$/.test(pmEl.value) ? pmEl.value : '20:30';
+            var target = Math.round(Number(typeof STRICT_TODAY_GROSS_TARGET !== 'undefined' ? STRICT_TODAY_GROSS_TARGET : 0) || 0);
+
+            var icsLink = document.getElementById('alarm-ics-download-link');
+            if (icsLink) {
+                icsLink.href = '/rider/alarms.ics?am=' + encodeURIComponent(am) + '&mid=' + encodeURIComponent(mid) + '&pm=' + encodeURIComponent(pm) + '&off=' + encodeURIComponent(String(RIDER_OFF_DAY || 'TUESDAY')) + (target > 0 ? '&target=' + target : '');
+            }
+            var cAm = document.getElementById('alarm-clock-am');
+            if (cAm) { cAm.href = buildAndroidClockIntent(am, 'FinaTrack Morning Card'); cAm.textContent = format12h(am); }
+            var cMid = document.getElementById('alarm-clock-mid');
+            if (cMid) { cMid.href = buildAndroidClockIntent(mid, 'FinaTrack Mid-Shift Check'); cMid.textContent = format12h(mid); }
+            var cPm = document.getElementById('alarm-clock-pm');
+            if (cPm) { cPm.href = buildAndroidClockIntent(pm, 'FinaTrack Evening Shift Log'); cPm.textContent = format12h(pm); }
+        }
+        window.updateAlarmSyncLinks = updateAlarmSyncLinks;
+
+        function hydrateAlarmPanel() {
+            var p = loadAlarmPrefs();
+            var setChk = function(id, v) { var el = document.getElementById(id); if (el) el.checked = Boolean(v); };
+            var setVal = function(id, v) { var el = document.getElementById(id); if (el) el.value = v; };
+            setChk('alarm-am-enabled', p.amEnabled);
+            setVal('alarm-am-time', p.amTime);
+            setChk('alarm-mid-enabled', p.midEnabled);
+            setVal('alarm-mid-time', p.midTime);
+            setChk('alarm-pm-enabled', p.pmEnabled);
+            setVal('alarm-pm-time', p.pmTime);
+            setChk('alarm-sound-enabled', p.soundEnabled);
+            updateAlarmSyncLinks();
+        }
+
+        function toggleAlarmPanel() {
+            var el = document.getElementById('rider-alarm-panel');
+            if (el) el.classList.toggle('hidden');
+        }
+        window.toggleAlarmPanel = toggleAlarmPanel;
 
         function updateNudgeBtnLabel() {
             var btn = document.getElementById('quest-nudge-btn');
             if (!btn) return;
             var on = localStorage.getItem(NUDGES_KEY) === '1';
-            btn.textContent = on ? '🔔 Nudges: ON' : '🔔 Nudges: Off';
+            btn.textContent = on ? '⏰ Phone Alarms: ON' : '⏰ Phone Alarms: Off';
+        }
+
+        function playAlarmChime() {
+            var p = loadAlarmPrefs();
+            if (!p.soundEnabled) return;
+            try {
+                var AudioCtx = window.AudioContext || window.webkitAudioContext;
+                if (!AudioCtx) return;
+                var ac = new AudioCtx();
+                var notes = [880, 1174.66, 880, 1174.66];
+                notes.forEach(function(freq, idx) {
+                    var osc = ac.createOscillator();
+                    var gain = ac.createGain();
+                    osc.type = 'triangle';
+                    osc.frequency.value = freq;
+                    gain.gain.setValueAtTime(0.001, ac.currentTime + idx * 0.22);
+                    gain.gain.exponentialRampToValueAtTime(0.22, ac.currentTime + idx * 0.22 + 0.03);
+                    gain.gain.exponentialRampToValueAtTime(0.001, ac.currentTime + idx * 0.22 + 0.2);
+                    osc.connect(gain);
+                    gain.connect(ac.destination);
+                    osc.start(ac.currentTime + idx * 0.22);
+                    osc.stop(ac.currentTime + idx * 0.22 + 0.21);
+                });
+            } catch (e) {}
         }
 
         function sendNudgeNotification(title, body, url, tag) {
@@ -7518,9 +8113,86 @@ export function renderRiderDashboard(data: any): string {
                 return;
             }
             if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
-                try { new Notification(title, { body: body, icon: '/static/icons/icon-192.png' }); } catch (e) {}
+                try {
+                    new Notification(title, {
+                        body: body,
+                        icon: '/static/icons/icon-192.png',
+                        requireInteraction: true,
+                        vibrate: [300, 150, 300, 150, 450]
+                    });
+                } catch (e) {}
             }
         }
+
+        function showInPageAlarmBanner(title, body, url, tag) {
+            _activeAlarmCtx = { title: title, body: body, url: url || '/rider#morning-quest-card', tag: tag || 'finatrack-alarm' };
+            var modal = document.getElementById('rider-alarm-ring-modal');
+            var tEl = document.getElementById('rider-alarm-ring-title');
+            var bEl = document.getElementById('rider-alarm-ring-body');
+            if (tEl) tEl.textContent = String(title || '⏰ FinaTrack Alarm');
+            if (bEl) bEl.textContent = String(body || '');
+            if (modal) modal.classList.remove('hidden');
+        }
+
+        function triggerRiderAlarm(title, body, url, tag, forcePlay) {
+            playAlarmChime();
+            if (navigator.vibrate) {
+                try { navigator.vibrate([300, 150, 300, 150, 450]); } catch (e) {}
+            }
+            showInPageAlarmBanner(title, body, url, tag);
+            if (forcePlay || (typeof Notification !== 'undefined' && Notification.permission === 'granted')) {
+                sendNudgeNotification(title, body, url, tag);
+            }
+        }
+        window.triggerRiderAlarm = triggerRiderAlarm;
+
+        function dismissActiveAlarm() {
+            var modal = document.getElementById('rider-alarm-ring-modal');
+            if (modal) modal.classList.add('hidden');
+        }
+        window.dismissActiveAlarm = dismissActiveAlarm;
+
+        function snoozeActiveAlarm(minutes) {
+            var mins = Math.max(1, Number(minutes) || 15);
+            dismissActiveAlarm();
+            if (_snoozeTimeout) clearTimeout(_snoozeTimeout);
+            var ctx = Object.assign({}, _activeAlarmCtx);
+            _snoozeTimeout = setTimeout(function() {
+                triggerRiderAlarm('⏰ Snoozed: ' + (ctx.title || 'FinaTrack Alarm'), ctx.body || 'Time to check your FinaTrack shift target.', ctx.url, (ctx.tag || 'finatrack-alarm') + '-snooze', true);
+            }, mins * 60 * 1000);
+            var statusEl = document.getElementById('alarm-save-status');
+            if (statusEl) statusEl.textContent = '⏰ Snoozed for ' + mins + ' min';
+        }
+        window.snoozeActiveAlarm = snoozeActiveAlarm;
+
+        function saveAlarmPrefsAndEnable() {
+            var readChk = function(id) { var el = document.getElementById(id); return el ? Boolean(el.checked) : true; };
+            var readVal = function(id, fb) { var el = document.getElementById(id); return (el && /^\\d{2}:\\d{2}$/.test(el.value)) ? el.value : fb; };
+            var prefs = {
+                amEnabled: readChk('alarm-am-enabled'),
+                amTime: readVal('alarm-am-time', '07:00'),
+                midEnabled: readChk('alarm-mid-enabled'),
+                midTime: readVal('alarm-mid-time', '14:00'),
+                pmEnabled: readChk('alarm-pm-enabled'),
+                pmTime: readVal('alarm-pm-time', '20:30'),
+                soundEnabled: readChk('alarm-sound-enabled')
+            };
+            saveAlarmPrefs(prefs);
+            updateAlarmSyncLinks();
+            localStorage.setItem(NUDGES_KEY, '1');
+            updateNudgeBtnLabel();
+            var statusEl = document.getElementById('alarm-save-status');
+            if (statusEl) statusEl.textContent = '✅ Saved!';
+
+            if (typeof Notification !== 'undefined' && Notification.permission !== 'granted') {
+                Notification.requestPermission().then(function(perm) {
+                    if (perm === 'granted') {
+                        triggerRiderAlarm('⏰ FinaTrack Alarms Active', 'Reminders set for ' + format12h(prefs.amTime) + ', ' + format12h(prefs.midTime) + ' & ' + format12h(prefs.pmTime) + '.', '/rider#morning-quest-card', 'finatrack-nudge-welcome', true);
+                    }
+                });
+            }
+        }
+        window.saveAlarmPrefsAndEnable = saveAlarmPrefsAndEnable;
 
         function toggleQuestNudges() {
             var enabled = localStorage.getItem(NUDGES_KEY) === '1';
@@ -7530,34 +8202,52 @@ export function renderRiderDashboard(data: any): string {
                 return;
             }
             if (typeof Notification === 'undefined') {
-                alert('Notifications are not supported in this browser.');
+                localStorage.setItem(NUDGES_KEY, '1');
+                updateNudgeBtnLabel();
                 return;
             }
             Notification.requestPermission().then(function(perm) {
                 if (perm === 'granted') {
                     localStorage.setItem(NUDGES_KEY, '1');
                     updateNudgeBtnLabel();
-                    sendNudgeNotification('FinaTrack Nudges Enabled!', 'We will remind you to flip your morning card & check in at night.', '/rider#morning-quest-card', 'finatrack-nudge-welcome');
+                    triggerRiderAlarm('⏰ FinaTrack Phone Alarms ON', 'We will chime & remind you at your Morning, Mid-Shift & Evening times.', '/rider#morning-quest-card', 'finatrack-nudge-welcome', true);
                 }
             });
         }
         window.toggleQuestNudges = toggleQuestNudges;
 
+        function parseHHMMToMins(hhmm) {
+            var parts = String(hhmm || '').split(':');
+            if (parts.length !== 2) return -1;
+            return (Number(parts[0]) || 0) * 60 + (Number(parts[1]) || 0);
+        }
+
         function checkScheduledQuestNudge() {
             if (localStorage.getItem(NUDGES_KEY) !== '1') return;
-            if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
             var now = new Date();
             var todayKey = now.toISOString().slice(0, 10);
             var mins = now.getHours() * 60 + now.getMinutes();
+            var prefs = loadAlarmPrefs();
             var unrevealed = ${daily_quest && daily_quest.mode === 'FLEX_RANDOM' && !daily_quest.isRevealedToday ? 'true' : 'false'};
             var todayGross = ${Number(todayGrossEarned || 0)};
+            var amMins = parseHHMMToMins(prefs.amTime);
+            var midMins = parseHHMMToMins(prefs.midTime);
+            var pmMins = parseHHMMToMins(prefs.pmTime);
 
-            if (mins >= 420 && mins < 720 && unrevealed && !localStorage.getItem(NUDGE_SENT_PREFIX + todayKey + '_am')) {
+            if (prefs.amEnabled && amMins >= 0 && mins >= amMins && mins < amMins + 240 && unrevealed && !localStorage.getItem(NUDGE_SENT_PREFIX + todayKey + '_am')) {
                 localStorage.setItem(NUDGE_SENT_PREFIX + todayKey + '_am', '1');
-                sendNudgeNotification('☀️ Good Morning! Mystery Card Ready', 'Tap to flip today\\'s exact quest target on FinaTrack!', '/rider#morning-quest-card', 'finatrack-am-' + todayKey);
-            } else if (mins >= 1230 && todayGross <= 0 && !localStorage.getItem(NUDGE_SENT_PREFIX + todayKey + '_pm')) {
+                triggerRiderAlarm('☀️ Morning Alarm: Mystery Card Ready', 'Tap to flip today\\'s exact quest target on FinaTrack!', '/rider#morning-quest-card', 'finatrack-am-' + todayKey, false);
+            } else if (prefs.midEnabled && midMins >= 0 && mins >= midMins && mins < midMins + 180 && !localStorage.getItem(NUDGE_SENT_PREFIX + todayKey + '_mid')) {
+                localStorage.setItem(NUDGE_SENT_PREFIX + todayKey + '_mid', '1');
+                var s = loadLiveShift();
+                var curG = Math.max(todayGross, Number(s.gross) || 0);
+                var target = Number(typeof STRICT_TODAY_GROSS_TARGET !== 'undefined' ? STRICT_TODAY_GROSS_TARGET : 0) || 1700;
+                var left = Math.max(0, Math.round(target - curG));
+                var midBody = left <= 0 ? 'Card already crushed! Keep banking extra profit.' : 'Quick check: Ksh ' + left.toLocaleString() + ' left today. Scan a screenshot to update fast!';
+                triggerRiderAlarm('⚡ Mid-Shift Pace Check', midBody, '/rider#live-shift-card', 'finatrack-mid-' + todayKey, false);
+            } else if (prefs.pmEnabled && pmMins >= 0 && mins >= pmMins && todayGross <= 0 && !localStorage.getItem(NUDGE_SENT_PREFIX + todayKey + '_pm')) {
                 localStorage.setItem(NUDGE_SENT_PREFIX + todayKey + '_pm', '1');
-                sendNudgeNotification('🌙 Evening Shift Check-In', 'No shift logged yet today — save your earnings to protect your streak!', '/rider#live-shift-card', 'finatrack-pm-' + todayKey);
+                triggerRiderAlarm('🌙 Evening Alarm: Shift Check-In', 'No shift logged yet today — save your earnings to protect your streak!', '/rider#live-shift-card', 'finatrack-pm-' + todayKey, false);
             }
         }
 
@@ -7626,8 +8316,50 @@ export function renderRiderDashboard(data: any): string {
             if (s.active && !liveShiftTimerInterval) {
                 liveShiftTimerInterval = setInterval(renderLiveShift, 15000);
             }
+            hydrateAlarmPanel();
             updateNudgeBtnLabel();
             checkScheduledQuestNudge();
+            if (!_alarmCheckInterval) {
+                _alarmCheckInterval = setInterval(checkScheduledQuestNudge, 30000);
+            }
+
+            // Wire temporary on-device screenshot/camera inputs
+            var ocrFileInp = document.getElementById('live-shift-ocr-file');
+            if (ocrFileInp) {
+                ocrFileInp.addEventListener('change', function(ev) {
+                    var f = ev.target && ev.target.files ? ev.target.files[0] : null;
+                    if (f) handleLiveShiftScanFile(f);
+                });
+            }
+            var ocrCamInp = document.getElementById('live-shift-ocr-camera');
+            if (ocrCamInp) {
+                ocrCamInp.addEventListener('change', function(ev) {
+                    var f = ev.target && ev.target.files ? ev.target.files[0] : null;
+                    if (f) handleLiveShiftScanFile(f);
+                });
+            }
+
+            // Handle ?snooze=15 opened from notification Snooze action
+            try {
+                var qs = new URLSearchParams(window.location.search);
+                var snoozeMins = Number(qs.get('snooze') || 0);
+                if (snoozeMins > 0 && snoozeMins <= 120) {
+                    _activeAlarmCtx = { title: 'FinaTrack Reminder', body: 'Snoozed alarm — check your target & progress!', url: '/rider#morning-quest-card', tag: 'finatrack-snooze' };
+                    snoozeActiveAlarm(snoozeMins);
+                }
+            } catch (e) {}
+
+            // Listen for SW snooze message when app tab is already open
+            if (navigator.serviceWorker) {
+                navigator.serviceWorker.addEventListener('message', function(ev) {
+                    var msg = ev && ev.data ? ev.data : {};
+                    if (msg.type === 'ALARM_SNOOZED') {
+                        _activeAlarmCtx = { title: msg.title || 'FinaTrack Alarm', body: msg.body || '', url: msg.url || '/rider#morning-quest-card', tag: 'finatrack-sw-snooze' };
+                        snoozeActiveAlarm(Number(msg.minutes) || 15);
+                    }
+                });
+            }
+
             renderOfflineQueueBanner();
             if (navigator.onLine) flushOfflineSmartQueue();
 

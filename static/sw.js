@@ -1,4 +1,4 @@
-const CACHE_NAME = 'finatrack-v24';
+const CACHE_NAME = 'finatrack-v25';
 const STATIC_ASSETS = [
   '/manifest.json',
   '/static/icons/icon-192.png',
@@ -48,12 +48,31 @@ self.addEventListener('fetch', (event) => {
   );
 });
 
-// Notification click handler for Morning Flip & Evening Check-In nudges
+// Notification click handler for Alarm-style Morning Flip, Mid-Shift & Evening Check-In reminders
 self.addEventListener('notificationclick', (event) => {
+  const notifData = (event.notification && event.notification.data) || {};
+  const title = (event.notification && event.notification.title) || 'FinaTrack Alarm';
+  const body = (event.notification && event.notification.body) || 'Time to check your FinaTrack shift target.';
+  const targetUrl = notifData.url || '/rider#morning-quest-card';
+  const isSnooze = event.action === 'snooze';
   event.notification.close();
-  const targetUrl = (event.notification.data && event.notification.data.url) || '/rider#morning-quest-card';
+
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
+      if (isSnooze) {
+        if (clientList.length > 0) {
+          const client = clientList[0];
+          try {
+            client.postMessage({ type: 'ALARM_SNOOZED', minutes: 15, title, body, url: targetUrl });
+          } catch (e) {}
+          return 'focus' in client ? client.focus() : undefined;
+        }
+        if (self.clients.openWindow) {
+          return self.clients.openWindow('/rider?snooze=15#morning-quest-card');
+        }
+        return;
+      }
+
       for (const client of clientList) {
         if ('focus' in client) {
           if (client.navigate) {
@@ -69,7 +88,7 @@ self.addEventListener('notificationclick', (event) => {
   );
 });
 
-// Receive local nudge triggers from the app page
+// Receive alarm-grade nudge triggers from the app page
 self.addEventListener('message', (event) => {
   const data = event.data || {};
   if (data.type === 'SHOW_NUDGE' && self.registration && typeof self.registration.showNotification === 'function') {
@@ -83,6 +102,13 @@ self.addEventListener('message', (event) => {
         icon: '/static/icons/icon-192.png',
         badge: '/static/icons/icon-192.png',
         tag,
+        vibrate: [300, 150, 300, 150, 450],
+        requireInteraction: true,
+        renotify: true,
+        actions: [
+          { action: 'open', title: '🎯 Open Quest' },
+          { action: 'snooze', title: '⏰ Snooze 15m' }
+        ],
         data: { url }
       })
     );
