@@ -252,6 +252,9 @@ export function renderSalariedDashboard(data: {
                     <button type="button" onclick="document.getElementById('salaried-settings-modal').classList.remove('hidden')" class="px-3 py-1.5 bg-slate-900/80 hover:bg-slate-800 border border-indigo-500/40 rounded-xl text-xs font-bold text-indigo-300 transition active:scale-95 flex items-center gap-1.5">
                         ⚙️ Payday Settings
                     </button>
+                    <a href="/salaried/alarms.ics" id="salaried-alarms-ics-btn" class="px-3 py-1.5 sm:px-3.5 sm:py-2 bg-slate-900/90 hover:bg-slate-800 text-amber-300 border border-amber-400/50 font-extrabold text-xs rounded-xl shadow-md transition active:scale-95 flex items-center gap-1.5">
+                        📅 Payday &amp; Bill Alarms (.ics)
+                    </a>
                     <a href="/#waterfall-card" class="px-3.5 py-1.5 sm:px-4 sm:py-2 bg-gradient-to-r from-amber-500 to-indigo-500 hover:from-amber-600 hover:to-indigo-600 text-slate-950 font-black text-xs rounded-xl shadow-md transition active:scale-95 flex items-center gap-1.5">
                         👑 Pay Yourself First
                     </a>

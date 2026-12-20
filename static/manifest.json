@@ -59,14 +59,44 @@
   ],
   "shortcuts": [
     {
-      "name": "Finance Hub",
-      "url": "/",
-      "description": "Personal finance, balances & waterfall allocation"
+      "name": "Flip Morning Card",
+      "short_name": "Morning Card",
+      "url": "/rider#morning-quest-card",
+      "description": "Reveal today's Mystery Card target"
     },
     {
-      "name": "Rider Fleet",
-      "url": "/rider",
-      "description": "Shift intelligence, bike maintenance & earnings"
+      "name": "Scan Earnings Screenshot",
+      "short_name": "Scan Shift",
+      "url": "/rider?auto_scan=1#live-shift-card",
+      "description": "Temporary on-device screenshot scan for remaining target"
+    },
+    {
+      "name": "Quick Smart Entry",
+      "short_name": "Smart Entry",
+      "url": "/#smart-autopilot-hub",
+      "description": "Log expenses, income or M-Pesa SMS in 1 line"
+    },
+    {
+      "name": "Holding Pot Closeout",
+      "short_name": "Holding Pot",
+      "url": "/rider#sunday-batch-card",
+      "description": "Review ring-fenced cash & split checklist"
     }
-  ]
+  ],
+  "share_target": {
+    "action": "/share-target",
+    "method": "POST",
+    "enctype": "multipart/form-data",
+    "params": {
+      "title": "title",
+      "text": "text",
+      "url": "url",
+      "files": [
+        {
+          "name": "screenshot",
+          "accept": ["image/*", ".png", ".jpg", ".jpeg", ".webp"]
+        }
+      ]
+    }
+  }
 }

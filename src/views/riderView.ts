@@ -1,4 +1,9 @@
 import { escapeHtml, safeJsonForScript } from '../utils/security';
+import {
+  computeBestHoursAndDays,
+  computeFuelEfficiencyDrift,
+  buildWeeklyHustleScorecard,
+} from '../utils/riderTools';
 
 export function renderRiderDashboard(data: any): string {
   const {
@@ -237,6 +242,41 @@ export function renderRiderDashboard(data: any): string {
       : thisWeekExtraSurplusKes >= bronzeExtraTargetKes
         ? { icon: '🥉', label: 'Bronze Hustler (50%+ Extra Banked)', badgeClass: 'bg-cyan-500/20 text-cyan-300 border-cyan-400/50' }
         : { icon: '🔥', label: `${extraStreakDaysCount}-Day Extra Streak (${weeklyExtraProgressPct}%)`, badgeClass: 'bg-indigo-500/20 text-indigo-300 border-indigo-400/40' };
+
+  // 🧠 Personal Best Hours/Days, Fuel/Battery Efficiency Drift & Weekly Hustle Scorecard
+  const bestHoursReport = computeBestHoursAndDays(rider_logs || []);
+  const fuelDriftReport = computeFuelEfficiencyDrift(rider_logs || [], activePowerType);
+  const thisWeekGrossEarned = thisWeekShifts.reduce((s: number, l: any) => s + (Number(l.total_earned || 0) || 0), 0);
+  const thisWeekKmTotal = thisWeekShifts.reduce((s: number, l: any) => s + (Number(l.kilometers ?? l.km_driven ?? 0) || 0), 0);
+  const thisWeekHoursTotal = thisWeekShifts.reduce((s: number, l: any) => s + Math.max(0.5, Number(l.hours_worked ?? l.duration_hours ?? 8) || 8), 0);
+  let scorecardBestDayLabel = bestHoursReport.bestDay?.day || '—';
+  let scorecardBestDayNetKes = bestHoursReport.bestDay?.avgNet || 0;
+  for (const [dKey, dNet] of dailyNetByDate.entries()) {
+    if (dNet > scorecardBestDayNetKes) {
+      scorecardBestDayNetKes = dNet;
+      const dtObj = new Date(`${dKey}T12:00:00Z`);
+      scorecardBestDayLabel = !Number.isNaN(dtObj.getTime())
+        ? `${dtObj.toLocaleDateString('en-US', { weekday: 'short', timeZone: 'UTC' })} (${dKey})`
+        : dKey;
+    }
+  }
+  const weeklyScorecard = buildWeeklyHustleScorecard({
+    weekLabel: `Week of ${currentWeekMondayStr}`,
+    shiftsCount: uniqueDaysLoggedThisWeek,
+    workDaysPerWeek,
+    totalGrossKes: thisWeekGrossEarned,
+    totalNetKes: thisWeekNetEarned,
+    totalKm: thisWeekKmTotal,
+    avgNetPerHr: thisWeekHoursTotal > 0 ? thisWeekNetEarned / thisWeekHoursTotal : 0,
+    bestDayLabel: scorecardBestDayLabel,
+    bestDayNetKes: scorecardBestDayNetKes,
+    topPlatform: bestHoursReport.topPlatformByHr?.platform || 'General',
+    streakDays: Number(quest_streak?.currentStreakDays ?? extraStreakDaysCount ?? 0),
+    chestLabel: String(quest_streak?.chestLabel || 'Locked'),
+    chestIcon: String(quest_streak?.chestIcon || '🎁'),
+    cardsHit: Number(quest_streak?.cardsHitThisWeek ?? uniqueDaysLoggedThisWeek ?? 0),
+    totalCards: Number(quest_streak?.totalDeckCards ?? workDaysPerWeek ?? 6),
+  });
 
   // 📦 Sunday Batch Waterfall Holding Pot (Avoid Daily M-Pesa Charges)
   const batchPotEntries: any[] = Array.isArray(weekly_batch_pot) ? weekly_batch_pot : [];
@@ -4183,6 +4223,105 @@ export function renderRiderDashboard(data: any): string {
                         </span>
                     </div>
                 </div>
+            </div>
+        </div>
+
+        <!-- 🧠 Road Intelligence: Best Hours/Days, Fuel Drift Alert & Weekly Hustle Scorecard -->
+        <div id="rider-road-intelligence-card" class="grid grid-cols-1 lg:grid-cols-3 gap-4">
+            <!-- Panel A: Best Hours & Best Days Heatmap -->
+            <div class="bg-gradient-to-br from-slate-900 via-indigo-950/80 to-slate-900 border border-indigo-700/50 rounded-3xl p-4 sm:p-5 text-white shadow-lg space-y-3">
+                <div class="flex items-center justify-between gap-2 border-b border-indigo-800/50 pb-2.5">
+                    <div class="flex items-center gap-2">
+                        <span class="text-xl">⏰</span>
+                        <div>
+                            <h3 class="text-sm font-black text-white">Best Hours &amp; Best Days</h3>
+                            <p class="text-[10px] text-indigo-200/80">Auto-mined from ${bestHoursReport.sampleSize} logged shift${bestHoursReport.sampleSize === 1 ? '' : 's'}</p>
+                        </div>
+                    </div>
+                    ${bestHoursReport.topPlatformByHr ? `
+                    <span class="px-2 py-0.5 rounded-full text-[10px] font-black bg-emerald-500/20 text-emerald-300 border border-emerald-400/40">
+                        📱 ${escapeHtml(bestHoursReport.topPlatformByHr.platform)} Wins
+                    </span>` : ''}
+                </div>
+                <p class="text-xs font-semibold text-indigo-100 leading-snug">${escapeHtml(bestHoursReport.advice)}</p>
+                ${bestHoursReport.dayBreakdown.length > 0 ? `
+                <div class="grid grid-cols-3 sm:grid-cols-4 gap-1.5 text-[10px]">
+                    ${bestHoursReport.dayBreakdown.slice(0, 7).map((d, i) => `
+                    <div class="p-2 rounded-xl border ${i === 0 ? 'bg-emerald-950/70 border-emerald-500/60 text-emerald-200' : i === bestHoursReport.dayBreakdown.length - 1 && bestHoursReport.dayBreakdown.length >= 2 ? 'bg-slate-950/80 border-slate-700 text-slate-400' : 'bg-slate-950/60 border-indigo-800/50 text-indigo-100'} text-center">
+                        <span class="font-black block uppercase">${escapeHtml(d.shortDay)}</span>
+                        <span class="font-bold block">Ksh ${d.avgNetPerHr.toLocaleString()}/hr</span>
+                    </div>`).join('')}
+                </div>` : ''}
+                ${bestHoursReport.bestWindow ? `
+                <div class="flex flex-wrap gap-1.5 text-[10px]">
+                    <span class="px-2 py-1 rounded-lg bg-amber-500/15 text-amber-200 border border-amber-400/40 font-bold">
+                        🔥 Peak: ${escapeHtml(bestHoursReport.bestWindow.window)} (Ksh ${bestHoursReport.bestWindow.avgNetPerHr.toLocaleString()}/hr)
+                    </span>
+                    ${bestHoursReport.topPlatformByKm ? `
+                    <span class="px-2 py-1 rounded-lg bg-cyan-500/15 text-cyan-200 border border-cyan-400/40 font-bold">
+                        🛣️ Best/km: ${escapeHtml(bestHoursReport.topPlatformByKm.platform)} (Ksh ${bestHoursReport.topPlatformByKm.avgNetPerKm}/km)
+                    </span>` : ''}
+                </div>` : ''}
+            </div>
+
+            <!-- Panel B: Fuel / Battery Efficiency & Bike Health Drift Alert -->
+            <div class="bg-gradient-to-br from-slate-900 via-slate-900 to-slate-950 border ${fuelDriftReport.status === 'ALERT' ? 'border-rose-500/80 ring-1 ring-rose-500/30' : fuelDriftReport.status === 'IMPROVED' ? 'border-emerald-500/70' : 'border-cyan-700/50'} rounded-3xl p-4 sm:p-5 text-white shadow-lg space-y-3">
+                <div class="flex items-center justify-between gap-2 border-b border-slate-800 pb-2.5">
+                    <div class="flex items-center gap-2">
+                        <span class="text-xl">${activePowerType === 'ELECTRIC' ? '🔋' : '⛽'}</span>
+                        <div>
+                            <h3 class="text-sm font-black text-white">Efficiency &amp; Bike Health Drift</h3>
+                            <p class="text-[10px] text-slate-400">Rolling ${activePowerType === 'ELECTRIC' ? 'EV swap' : 'fuel'} KES/km check</p>
+                        </div>
+                    </div>
+                    <span class="px-2 py-0.5 rounded-full text-[10px] font-black ${fuelDriftReport.status === 'ALERT' ? 'bg-rose-500/20 text-rose-300 border border-rose-400/50 animate-pulse' : fuelDriftReport.status === 'IMPROVED' ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/50' : 'bg-slate-800 text-cyan-200 border border-slate-700'}">
+                        ${fuelDriftReport.status === 'ALERT' ? `⚠️ +${fuelDriftReport.driftPct}% Drift` : fuelDriftReport.status === 'IMPROVED' ? `🟢 ${fuelDriftReport.driftPct}%` : fuelDriftReport.status === 'STABLE' ? '✅ Stable' : '⏳ Warming Up'}
+                    </span>
+                </div>
+                <p class="text-xs font-extrabold ${fuelDriftReport.status === 'ALERT' ? 'text-rose-300' : fuelDriftReport.status === 'IMPROVED' ? 'text-emerald-300' : 'text-cyan-200'}">${escapeHtml(fuelDriftReport.headline)}</p>
+                <p class="text-xs text-slate-300 leading-snug">${escapeHtml(fuelDriftReport.advice)}</p>
+                ${fuelDriftReport.recentKesPerKm > 0 ? `
+                <div class="grid grid-cols-3 gap-2 text-center text-[10px]">
+                    <div class="p-2 rounded-xl bg-slate-950/90 border border-slate-800">
+                        <span class="text-slate-400 block">Recent</span>
+                        <span class="text-xs font-black text-white">Ksh ${fuelDriftReport.recentKesPerKm.toFixed(2)}/km</span>
+                    </div>
+                    <div class="p-2 rounded-xl bg-slate-950/90 border border-slate-800">
+                        <span class="text-slate-400 block">Baseline</span>
+                        <span class="text-xs font-black text-cyan-300">Ksh ${fuelDriftReport.baselineKesPerKm.toFixed(2)}/km</span>
+                    </div>
+                    <div class="p-2 rounded-xl bg-slate-950/90 border border-slate-800">
+                        <span class="text-slate-400 block">Per Ksh 500</span>
+                        <span class="text-xs font-black text-emerald-300">~${fuelDriftReport.kmPer500Kes} km</span>
+                    </div>
+                </div>` : ''}
+            </div>
+
+            <!-- Panel C: 1-Tap Weekly Hustle Scorecard (Copy / Privacy-Safe Share) -->
+            <div class="bg-gradient-to-br from-slate-900 via-purple-950/75 to-slate-900 border border-purple-600/50 rounded-3xl p-4 sm:p-5 text-white shadow-lg space-y-3">
+                <div class="flex items-center justify-between gap-2 border-b border-purple-800/50 pb-2.5">
+                    <div class="flex items-center gap-2">
+                        <span class="text-xl">🏆</span>
+                        <div>
+                            <h3 class="text-sm font-black text-white">Weekly Hustle Scorecard</h3>
+                            <p class="text-[10px] text-purple-200/80">1-tap WhatsApp/Notes summary</p>
+                        </div>
+                    </div>
+                    <label class="inline-flex items-center gap-1.5 text-[10px] font-bold text-purple-200 cursor-pointer shrink-0">
+                        <input type="checkbox" id="scorecard-privacy-toggle" onchange="renderWeeklyScorecardPreview()" class="rounded border-purple-400 bg-slate-900 text-amber-400">
+                        <span>🙈 Hide Balances</span>
+                    </label>
+                </div>
+                <pre id="weekly-scorecard-preview" class="p-2.5 rounded-xl bg-slate-950/90 border border-purple-800/60 text-[10px] sm:text-[11px] font-mono text-purple-100 whitespace-pre-wrap leading-relaxed max-h-40 overflow-y-auto">${escapeHtml(weeklyScorecard.fullText)}</pre>
+                <div class="flex flex-wrap items-center gap-2">
+                    <button type="button" onclick="copyWeeklyScorecard()" class="flex-1 px-3 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-black transition active:scale-95">
+                        📋 Copy Scorecard
+                    </button>
+                    <button type="button" onclick="shareWeeklyScorecard()" class="px-3 py-2 rounded-xl bg-purple-600 hover:bg-purple-500 text-white text-xs font-black transition active:scale-95">
+                        📤 Share
+                    </button>
+                </div>
+                <p id="scorecard-copy-status" class="hidden text-[11px] font-bold text-emerald-300"></p>
             </div>
         </div>
 
@@ -8339,13 +8478,43 @@ export function renderRiderDashboard(data: any): string {
                 });
             }
 
-            // Handle ?snooze=15 opened from notification Snooze action
+            // Handle ?snooze=15, ?auto_scan=1 shortcut & ?shared_scan=1 Android Share Target
             try {
                 var qs = new URLSearchParams(window.location.search);
                 var snoozeMins = Number(qs.get('snooze') || 0);
                 if (snoozeMins > 0 && snoozeMins <= 120) {
                     _activeAlarmCtx = { title: 'FinaTrack Reminder', body: 'Snoozed alarm — check your target & progress!', url: '/rider#morning-quest-card', tag: 'finatrack-snooze' };
                     snoozeActiveAlarm(snoozeMins);
+                }
+
+                if (qs.get('auto_scan') === '1') {
+                    var scanCard = document.getElementById('live-shift-card');
+                    var stEl = document.getElementById('live-shift-scan-status');
+                    if (scanCard && scanCard.scrollIntoView) scanCard.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                    if (stEl) {
+                        stEl.classList.remove('hidden');
+                        stEl.textContent = '📸 Ready! Tap Scan Screenshot or Snap Photo below to check your remaining amount.';
+                    }
+                    qs.delete('auto_scan');
+                    window.history.replaceState({}, '', window.location.pathname + (qs.toString() ? '?' + qs.toString() : '') + window.location.hash);
+                }
+
+                if (qs.get('shared_scan') === '1') {
+                    qs.delete('shared_scan');
+                    window.history.replaceState({}, '', window.location.pathname + (qs.toString() ? '?' + qs.toString() : '') + window.location.hash);
+                    var liveCard = document.getElementById('live-shift-card');
+                    if (liveCard && liveCard.scrollIntoView) liveCard.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                    fetch('/_share_tmp/latest').then(function(res) {
+                        if (!res.ok) throw new Error('No shared image found');
+                        return res.blob();
+                    }).then(function(blob) {
+                        if (window.caches) { try { caches.delete('finatrack-share-tmp'); } catch (ce) {} }
+                        var f = new File([blob], 'shared-screenshot.png', { type: blob.type || 'image/png' });
+                        handleLiveShiftScanFile(f);
+                    }).catch(function() {
+                        var st = document.getElementById('live-shift-scan-status');
+                        if (st) { st.classList.remove('hidden'); st.textContent = '📸 Shared image expired — tap Scan Screenshot to pick it again.'; }
+                    });
                 }
             } catch (e) {}
 
@@ -8380,6 +8549,48 @@ export function renderRiderDashboard(data: any): string {
                 });
             }
         });
+        // ------------------------------------------------------------------
+        // 🏆 WEEKLY HUSTLE SCORECARD COPY & PRIVACY-SAFE SHARE
+        // ------------------------------------------------------------------
+        var WEEKLY_SCORECARD_DATA = ${safeJsonForScript(weeklyScorecard)};
+
+        function getActiveScorecardText() {
+            var chk = document.getElementById('scorecard-privacy-toggle');
+            return (chk && chk.checked) ? WEEKLY_SCORECARD_DATA.privacyText : WEEKLY_SCORECARD_DATA.fullText;
+        }
+
+        function renderWeeklyScorecardPreview() {
+            var pre = document.getElementById('weekly-scorecard-preview');
+            if (pre) pre.textContent = getActiveScorecardText();
+        }
+        window.renderWeeklyScorecardPreview = renderWeeklyScorecardPreview;
+
+        function copyWeeklyScorecard() {
+            var text = getActiveScorecardText();
+            var st = document.getElementById('scorecard-copy-status');
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+                navigator.clipboard.writeText(text).then(function() {
+                    if (st) { st.classList.remove('hidden'); st.textContent = '✅ Copied! Ready to paste into WhatsApp or Notes.'; }
+                }).catch(function() {
+                    if (st) { st.classList.remove('hidden'); st.textContent = '⚠️ Press & hold preview text to copy.'; }
+                });
+            } else if (st) {
+                st.classList.remove('hidden');
+                st.textContent = '⚠️ Press & hold preview text to copy.';
+            }
+        }
+        window.copyWeeklyScorecard = copyWeeklyScorecard;
+
+        function shareWeeklyScorecard() {
+            var text = getActiveScorecardText();
+            if (navigator.share) {
+                navigator.share({ title: 'FinaTrack Weekly Hustle Scorecard', text: text }).catch(function() {});
+            } else {
+                copyWeeklyScorecard();
+            }
+        }
+        window.shareWeeklyScorecard = shareWeeklyScorecard;
+
         window.addEventListener('online', flushOfflineSmartQueue);
     </script>
 </body>

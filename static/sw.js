@@ -1,4 +1,5 @@
-const CACHE_NAME = 'finatrack-v25';
+const CACHE_NAME = 'finatrack-v26';
+const SHARE_TMP_CACHE = 'finatrack-share-tmp';
 const STATIC_ASSETS = [
   '/manifest.json',
   '/static/icons/icon-192.png',
@@ -23,9 +24,59 @@ self.addEventListener('activate', (event) => {
   self.clients.claim();
 });
 
-// Network-First with Cache Fallback for dynamic pages; Cache-First for static assets
+// Share Target handler (ephemeral single-use image cache + text SMS forwarding)
+// plus Network-First for dynamic pages and Cache-First for static assets
 self.addEventListener('fetch', (event) => {
   const req = event.request;
+  let url;
+  try {
+    url = new URL(req.url);
+  } catch (e) {
+    return;
+  }
+
+  // 1. Handle Android PWA Share Target POST /share-target
+  if (req.method === 'POST' && url.pathname === '/share-target') {
+    event.respondWith((async () => {
+      try {
+        const formData = await req.formData();
+        const file = formData.get('screenshot');
+        if (file && typeof file !== 'string' && file.size > 0 && file.size <= 15 * 1024 * 1024 && /^image\//i.test(file.type || '')) {
+          const cache = await caches.open(SHARE_TMP_CACHE);
+          const tmpRes = new Response(file, {
+            headers: {
+              'Content-Type': file.type || 'image/png',
+              'X-Finatrack-Temp-Share': '1'
+            }
+          });
+          await cache.put('/_share_tmp/latest', tmpRes);
+          return Response.redirect('/rider?shared_scan=1#live-shift-card', 303);
+        }
+
+        const title = String(formData.get('title') || '').trim();
+        const text = String(formData.get('text') || '').trim();
+        const sharedUrl = String(formData.get('url') || '').trim();
+        const combined = [text, title, sharedUrl].filter(Boolean).join(' ').slice(0, 1000).trim();
+        if (combined) {
+          return Response.redirect('/?shared_text=' + encodeURIComponent(combined) + '#smart-autopilot-hub', 303);
+        }
+      } catch (e) {}
+      return Response.redirect('/rider?auto_scan=1#live-shift-card', 303);
+    })());
+    return;
+  }
+
+  // 2. Serve ephemeral shared image once, then delete immediately
+  if (req.method === 'GET' && url.pathname === '/_share_tmp/latest') {
+    event.respondWith((async () => {
+      const cache = await caches.open(SHARE_TMP_CACHE);
+      const cached = await cache.match('/_share_tmp/latest');
+      await caches.delete(SHARE_TMP_CACHE);
+      return cached || new Response('Not Found', { status: 404 });
+    })());
+    return;
+  }
+
   if (req.method !== 'GET') return;
 
   // For navigation requests (pages)

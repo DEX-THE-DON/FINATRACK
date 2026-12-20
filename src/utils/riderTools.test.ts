@@ -7,6 +7,10 @@ import {
   buildRiderAlarmsIcs,
   parseEarningsScreenshotText,
   computeRemainingAfterScan,
+  computeBestHoursAndDays,
+  computeFuelEfficiencyDrift,
+  buildObligationsAlarmsIcs,
+  buildWeeklyHustleScorecard,
 } from './riderTools';
 
 async function runTests() {
@@ -136,8 +140,111 @@ async function runTests() {
   assert.ok(swContent.includes('requireInteraction: true'), 'sw.js must set requireInteraction: true');
   assert.ok(swContent.includes('vibrate:'), 'sw.js must include vibrate pattern');
   assert.ok(swContent.includes("action: 'snooze'"), 'sw.js must include snooze action');
-  assert.ok(swContent.includes('finatrack-v25'), 'sw.js cache version should be bumped to finatrack-v25');
-  console.log('✅ 9. Rendered /rider HTML + static/sw.js alarm checks passed');
+  assert.ok(swContent.includes('finatrack-v26'), 'sw.js cache version should be bumped to finatrack-v26');
+  assert.ok(swContent.includes('/share-target') && swContent.includes('/_share_tmp/latest'), 'sw.js must handle Share Target ephemerally');
+  console.log('✅ 9. Rendered /rider HTML + static/sw.js alarm & share checks passed');
+
+  // 10. Best Hours & Best Days Intelligence
+  const histShifts = [
+    { date: '2026-12-15', start_time: '11:00', end_time: '15:00', total_earned: 800, fuel_cost: 150, food_spent: 50, airtime_spent: 0, platform: 'Uber', kilometers: 40 }, // Tue Midday: net 600 / 4h = 150/hr
+    { date: '2026-12-18', start_time: '16:00', end_time: '20:00', total_earned: 1800, fuel_cost: 300, food_spent: 100, airtime_spent: 0, platform: 'Bolt', kilometers: 50 }, // Fri Evening: net 1400 / 4h = 350/hr
+    { date: '2026-12-19', start_time: '17:00', end_time: '21:00', total_earned: 1700, fuel_cost: 280, food_spent: 100, airtime_spent: 20, platform: 'Bolt', kilometers: 45 }, // Sat Evening: net 1300 / 4h = 325/hr
+  ];
+  const bestRep = computeBestHoursAndDays(histShifts);
+  assert.strictEqual(bestRep.bestDay?.day, 'Friday');
+  assert.strictEqual(bestRep.slowestDay?.day, 'Tuesday');
+  assert.strictEqual(bestRep.bestWindow?.window, 'Evening Peak (4pm–9pm)');
+  assert.strictEqual(bestRep.topPlatformByHr?.platform, 'Bolt');
+  assert.strictEqual(bestRep.topPlatformByKm?.platform, 'Bolt');
+  console.log('✅ 10. computeBestHoursAndDays passed:', bestRep.bestDay?.day, bestRep.bestWindow?.window, bestRep.topPlatformByHr?.platform);
+
+  // 11. Fuel / Battery Efficiency Drift Alert
+  const alertLogs = [
+    { date: '2026-12-01', kilometers: 100, fuel_cost: 400 }, // 4.00
+    { date: '2026-12-02', kilometers: 100, fuel_cost: 410 }, // 4.10
+    { date: '2026-12-03', kilometers: 100, fuel_cost: 390 }, // 3.90
+    { date: '2026-12-04', kilometers: 100, fuel_cost: 520 }, // 5.20
+    { date: '2026-12-05', kilometers: 100, fuel_cost: 540 }, // 5.40
+    { date: '2026-12-06', kilometers: 100, fuel_cost: 530 }, // 5.30
+  ];
+  const driftAlert = computeFuelEfficiencyDrift(alertLogs, 'PETROL');
+  assert.strictEqual(driftAlert.status, 'ALERT', `Expected ALERT, got ${driftAlert.status}`);
+  assert.ok(driftAlert.driftPct >= 25, `Expected drift >= 25%, got ${driftAlert.driftPct}`);
+
+  const improvedLogs = [
+    { date: '2026-12-01', kilometers: 100, fuel_cost: 520 },
+    { date: '2026-12-02', kilometers: 100, fuel_cost: 500 },
+    { date: '2026-12-03', kilometers: 100, fuel_cost: 410 },
+    { date: '2026-12-04', kilometers: 100, fuel_cost: 390 },
+  ];
+  const driftImp = computeFuelEfficiencyDrift(improvedLogs, 'ELECTRIC');
+  assert.strictEqual(driftImp.status, 'IMPROVED', `Expected IMPROVED, got ${driftImp.status}`);
+  assert.strictEqual(computeFuelEfficiencyDrift([{ date: '2026-12-01', kilometers: 50, fuel_cost: 200 }]).status, 'INSUFFICIENT_DATA');
+  console.log('✅ 11. computeFuelEfficiencyDrift (ALERT / IMPROVED / INSUFFICIENT_DATA) passed');
+
+  // 12. Obligations Alarms .ics (Bills, Loans, Payday, Trader + CRLF safety)
+  const obIcs = buildObligationsAlarmsIcs({
+    bills: [{ name: 'House Rent\r\nBAD:1', amount: 12000, due_day: 5 }],
+    loans: [{ name: 'Stima SACCO', remaining: 5000, due_date: '2026-12-28', debt_type: 'I_OWE' }],
+    paydayDay: 25,
+    traderMode: true,
+    baseUrl: 'https://finatrack.pages.dev/',
+  });
+  assert.ok(obIcs.includes('RRULE:FREQ=MONTHLY;BYMONTHDAY=5'), 'Bill BYMONTHDAY=5 missing');
+  assert.ok(obIcs.includes('TRIGGER:-P2D'), '2-day early warning VALARM missing');
+  assert.ok(obIcs.includes('Payday Waterfall Ritual'), 'Payday ritual event missing');
+  assert.ok(obIcs.includes('Marikiti Restock Prep'), 'Trader restock alarm missing');
+  assert.ok(!obIcs.includes('\r\nBAD:1'), 'CRLF injection must be stripped');
+  console.log('✅ 12. buildObligationsAlarmsIcs passed');
+
+  // 13. Weekly Hustle Scorecard (Full & Privacy-Safe)
+  const sc = buildWeeklyHustleScorecard({
+    weekLabel: 'Dec 15–21',
+    shiftsCount: 5,
+    workDaysPerWeek: 6,
+    totalGrossKes: 11200,
+    totalNetKes: 7400,
+    totalKm: 420,
+    avgNetPerHr: 290,
+    bestDayLabel: 'Fri',
+    bestDayNetKes: 2100,
+    topPlatform: 'Bolt',
+    streakDays: 5,
+    chestLabel: 'Silver Chest',
+    chestIcon: '🥈',
+    cardsHit: 5,
+    totalCards: 6,
+  });
+  assert.ok(sc.fullText.includes('Ksh 11,200') && sc.fullText.includes('Ksh 7,400'));
+  assert.ok(sc.privacyText.includes('[Hidden]') && !sc.privacyText.includes('11,200') && !sc.privacyText.includes('7,400'));
+  assert.ok(sc.privacyText.includes('Silver Chest') && sc.privacyText.includes('5d streak'));
+  console.log('✅ 13. buildWeeklyHustleScorecard (full + privacy) passed');
+
+  // 14. New HTTP Routes, Manifest & Cross-Hub HTML Checks
+  for (const ep of ['/finance/alarms.ics', '/salaried/alarms.ics', '/trader/alarms.ics']) {
+    const r = await app.fetch(new Request(`http://localhost${ep}`));
+    assert.strictEqual(r.status, 200, `${ep} must return 200`);
+    assert.ok((r.headers.get('content-type') || '').includes('text/calendar'), `${ep} must return text/calendar`);
+    const body = await r.text();
+    assert.ok(body.includes('BEGIN:VCALENDAR') && body.includes('BEGIN:VALARM'), `${ep} must emit valid VCALENDAR/VALARM`);
+  }
+
+  const shareRes = await app.fetch(new Request('http://localhost/share-target?text=fuel+500'));
+  assert.strictEqual(shareRes.status, 303);
+  assert.ok((shareRes.headers.get('location') || '').includes('shared_text=fuel%20500'), 'GET /share-target must forward shared_text');
+
+  const manifest = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'static/manifest.json'), 'utf8'));
+  assert.ok(manifest.share_target && manifest.share_target.action === '/share-target', 'manifest share_target missing');
+  assert.strictEqual(manifest.shortcuts.length, 4, 'manifest should expose 4 home screen shortcuts');
+
+  const homeHtml = await (await app.fetch(new Request('http://localhost/'))).text();
+  assert.ok(homeHtml.includes('id="finance-alarms-ics-btn"'), 'Finance alarms.ics button missing');
+  const salHtml = await (await app.fetch(new Request('http://localhost/salaried'))).text();
+  assert.ok(salHtml.includes('id="salaried-alarms-ics-btn"'), 'Salaried alarms.ics button missing');
+  const trdHtml = await (await app.fetch(new Request('http://localhost/trader'))).text();
+  assert.ok(trdHtml.includes('id="trader-alarms-ics-btn"') && trdHtml.includes('id="trader-ocr-file"'), 'Trader alarms.ics or OCR scanner missing');
+  assert.ok(riderHtml.includes('id="rider-road-intelligence-card"') && riderHtml.includes('id="weekly-scorecard-preview"'), 'Rider intelligence/scorecard card missing');
+  console.log('✅ 14. Cross-hub alarms.ics routes, Share Target, 4 shortcuts & HTML checks passed');
 
   console.log('🎉 ALL RIDER PWA ALARM & TEMPORARY OCR SCANNER TESTS PASSED 100%!');
 }

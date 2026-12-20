@@ -380,9 +380,31 @@ export function renderTraderDashboard(data: {
                                 <p class="text-xs text-gray-500 dark:text-gray-400">Record gross sales, lock tomorrow's restock capital, and compute your pure net daily profit.</p>
                             </div>
                         </div>
-                        <span class="text-xs px-2.5 py-1 bg-emerald-50 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 font-extrabold rounded-lg">
-                            Today: ${todayIso}
-                        </span>
+                        <div class="flex flex-wrap items-center gap-2">
+                            <a href="/trader/alarms.ics" id="trader-alarms-ics-btn" class="text-[11px] px-2.5 py-1 bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/60 dark:hover:bg-amber-900 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 font-extrabold rounded-lg transition active:scale-95">
+                                📅 Stall Alarms (.ics)
+                            </a>
+                            <span class="text-xs px-2.5 py-1 bg-emerald-50 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 font-extrabold rounded-lg">
+                                Today: ${todayIso}
+                            </span>
+                        </div>
+                    </div>
+
+                    <!-- 📸 Temporary On-Device Receipt / Sales Book Photo Scanner (Never Saved) -->
+                    <div class="p-3 rounded-2xl bg-slate-50 dark:bg-slate-950/70 border border-emerald-200 dark:border-emerald-900/60 space-y-2">
+                        <div class="flex flex-wrap items-center gap-2">
+                            <input type="file" id="trader-ocr-file" accept="image/*" class="hidden">
+                            <input type="file" id="trader-ocr-camera" accept="image/*" capture="environment" class="hidden">
+                            <button type="button" onclick="triggerTraderScan(false)" class="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black transition active:scale-95">
+                                📸 Scan Receipt / Book
+                            </button>
+                            <button type="button" onclick="triggerTraderScan(true)" class="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-black transition active:scale-95">
+                                📷 Snap Photo
+                            </button>
+                            <span class="text-[10px] font-semibold text-gray-500 dark:text-gray-400">🔒 Temporary scan only — wiped immediately, never saved.</span>
+                        </div>
+                        <p id="trader-scan-status" class="hidden text-xs font-bold text-emerald-700 dark:text-emerald-300"></p>
+                        <div id="trader-scan-result" class="hidden p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-800 space-y-2"></div>
                     </div>
 
                     <form action="/trader/closeout" method="POST" class="space-y-4" oninput="recalcTraderCloseoutPreview()">
@@ -930,6 +952,220 @@ export function renderTraderDashboard(data: {
                 if (statusEl) statusEl.textContent = '⚠️ Could not start microphone.';
             }
         }
+
+        // ------------------------------------------------------------------
+        // 📸 TEMPORARY ON-DEVICE RECEIPT / SALES BOOK SCANNER (NEVER SAVED)
+        // ------------------------------------------------------------------
+        var _traderTessLoading = false;
+        function loadTraderTesseract() {
+            if (window.Tesseract) return Promise.resolve(window.Tesseract);
+            if (_traderTessLoading) {
+                return new Promise(function(resolve, reject) {
+                    var tries = 0;
+                    var t = setInterval(function() {
+                        tries++;
+                        if (window.Tesseract) { clearInterval(t); resolve(window.Tesseract); }
+                        else if (tries > 50) { clearInterval(t); reject(new Error('OCR timeout')); }
+                    }, 150);
+                });
+            }
+            _traderTessLoading = true;
+            return new Promise(function(resolve, reject) {
+                var s = document.createElement('script');
+                s.src = 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js';
+                s.onload = function() { window.Tesseract ? resolve(window.Tesseract) : reject(new Error('Tesseract unavailable')); };
+                s.onerror = function() { _traderTessLoading = false; reject(new Error('Failed to load OCR')); };
+                document.head.appendChild(s);
+            });
+        }
+
+        function triggerTraderScan(useCamera) {
+            var el = document.getElementById(useCamera ? 'trader-ocr-camera' : 'trader-ocr-file');
+            if (el) el.click();
+        }
+        window.triggerTraderScan = triggerTraderScan;
+
+        function clearTraderScanResult() {
+            var resEl = document.getElementById('trader-scan-result');
+            var statusEl = document.getElementById('trader-scan-status');
+            if (resEl) { while (resEl.firstChild) resEl.removeChild(resEl.firstChild); resEl.classList.add('hidden'); }
+            if (statusEl) { statusEl.textContent = ''; statusEl.classList.add('hidden'); }
+        }
+
+        function extractTraderReceiptAmounts(rawText) {
+            var text = String(rawText || '');
+            var currRe = /(?:K(?:sh|ES|Sh|5h|E5)|Sh)\\.?\\s*([0-9]{1,3}(?:[,.][0-9]{3})*(?:\\.[0-9]{1,2})?|[0-9]+(?:\\.[0-9]{1,2})?)/gi;
+            var totalRe = /\\b(total|sales|gross|amount|sum|paid|restock|cost)\\b/i;
+            var lines = text.split(/\\r?\\n+/).map(function(l) { return l.trim(); }).filter(Boolean);
+            var map = {};
+            var addAmt = function(num, score) {
+                if (!isFinite(num) || num < 20 || num > 500000) return;
+                var k = String(Math.round(num));
+                if (!map[k] || score > map[k].score) map[k] = { amount: Math.round(num * 100) / 100, score: score };
+            };
+            lines.forEach(function(line, i) {
+                var ctx = (i > 0 ? lines[i - 1] + ' ' : '') + line;
+                var boost = totalRe.test(ctx) ? 40 : 0;
+                if (/balance|change|fee|cost\\s*,\\s*ksh/i.test(line)) boost -= 45;
+                currRe.lastIndex = 0;
+                var m;
+                while ((m = currRe.exec(line)) !== null) {
+                    var n = parseFloat(m[1].replace(/,/g, ''));
+                    addAmt(n, boost + 15);
+                }
+                if (boost >= 40) {
+                    var numRe = /\\b([0-9]{1,3}(?:,[0-9]{3})+(?:\\.[0-9]{1,2})?|[0-9]{2,6}(?:\\.[0-9]{1,2})?)\\b/g;
+                    var sm;
+                    while ((sm = numRe.exec(line)) !== null) {
+                        var digits = sm[1].replace(/\\D/g, '');
+                        if (/^(07|01|254)\\d{6,}$/.test(digits)) continue;
+                        if (/^20[2-3]\\d$/.test(digits)) continue;
+                        addAmt(parseFloat(sm[1].replace(/,/g, '')), boost);
+                    }
+                }
+            });
+            return Object.keys(map).map(function(k) { return map[k]; }).sort(function(a, b) {
+                return b.score !== a.score ? b.score - a.score : b.amount - a.amount;
+            }).slice(0, 4);
+        }
+
+        function renderTraderScanResult(candidates) {
+            var resEl = document.getElementById('trader-scan-result');
+            if (!resEl) return;
+            while (resEl.firstChild) resEl.removeChild(resEl.firstChild);
+
+            var topAmt = candidates.length > 0 ? candidates[0].amount : '';
+            var row = document.createElement('div');
+            row.className = 'flex flex-wrap items-center gap-2';
+            var lbl = document.createElement('label');
+            lbl.className = 'text-[11px] font-bold text-gray-700 dark:text-gray-300';
+            lbl.textContent = 'Detected Amount (Ksh):';
+            row.appendChild(lbl);
+
+            var inp = document.createElement('input');
+            inp.type = 'number';
+            inp.step = 'any';
+            inp.min = '0';
+            inp.id = 'trader-scan-amount';
+            inp.value = topAmt !== '' ? String(topAmt) : '';
+            inp.placeholder = 'Enter amount';
+            inp.className = 'w-28 px-2 py-1 rounded-lg bg-gray-50 dark:bg-slate-950 border border-emerald-400 font-black text-sm text-gray-900 dark:text-white';
+            row.appendChild(inp);
+            resEl.appendChild(row);
+
+            if (candidates.length > 1) {
+                var pills = document.createElement('div');
+                pills.className = 'flex flex-wrap gap-1.5';
+                candidates.forEach(function(c) {
+                    var b = document.createElement('button');
+                    b.type = 'button';
+                    b.className = 'px-2 py-0.5 rounded-full bg-gray-100 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-[10px] font-bold text-gray-800 dark:text-emerald-300';
+                    b.textContent = 'Ksh ' + Number(c.amount).toLocaleString();
+                    b.onclick = function() { inp.value = String(c.amount); };
+                    pills.appendChild(b);
+                });
+                resEl.appendChild(pills);
+            }
+
+            var actions = document.createElement('div');
+            actions.className = 'flex flex-wrap gap-2';
+            var fillGross = document.createElement('button');
+            fillGross.type = 'button';
+            fillGross.className = 'px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black';
+            fillGross.textContent = '✅ Fill Gross Sales';
+            fillGross.onclick = function() {
+                var v = Math.max(0, Number(inp.value) || 0);
+                var gEl = document.getElementById('trader_gross');
+                if (gEl && v > 0) { gEl.value = String(v); recalcTraderCloseoutPreview(); clearTraderScanResult(); }
+            };
+            actions.appendChild(fillGross);
+
+            var fillRestock = document.createElement('button');
+            fillRestock.type = 'button';
+            fillRestock.className = 'px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black';
+            fillRestock.textContent = '📦 Fill Restock Fund';
+            fillRestock.onclick = function() {
+                var v = Math.max(0, Number(inp.value) || 0);
+                var rEl = document.getElementById('trader_restock');
+                if (rEl && v > 0) { rEl.value = String(v); recalcTraderCloseoutPreview(); clearTraderScanResult(); }
+            };
+            actions.appendChild(fillRestock);
+
+            var disc = document.createElement('button');
+            disc.type = 'button';
+            disc.className = 'px-2.5 py-1.5 rounded-xl bg-gray-200 dark:bg-slate-800 text-gray-700 dark:text-slate-300 text-xs font-bold';
+            disc.textContent = '✕ Discard';
+            disc.onclick = clearTraderScanResult;
+            actions.appendChild(disc);
+
+            resEl.appendChild(actions);
+            resEl.classList.remove('hidden');
+        }
+
+        async function handleTraderScanFile(file) {
+            var statusEl = document.getElementById('trader-scan-status');
+            var fInp = document.getElementById('trader-ocr-file');
+            var cInp = document.getElementById('trader-ocr-camera');
+            if (!file) return;
+            if (!file.type || !/^image\\//i.test(file.type)) {
+                if (statusEl) { statusEl.classList.remove('hidden'); statusEl.textContent = '⚠️ Please choose an image file.'; }
+                return;
+            }
+            if (file.size > 15 * 1024 * 1024) {
+                if (statusEl) { statusEl.classList.remove('hidden'); statusEl.textContent = '⚠️ Image too large (max 15 MB).'; }
+                return;
+            }
+            if (statusEl) { statusEl.classList.remove('hidden'); statusEl.textContent = '🔍 Scanning receipt/book on your device...'; }
+            var objUrl = null;
+            var canvas = document.createElement('canvas');
+            try {
+                objUrl = URL.createObjectURL(file);
+                var img = await new Promise(function(resolve, reject) {
+                    var im = new Image();
+                    im.onload = function() { resolve(im); };
+                    im.onerror = function() { reject(new Error('Image load failed')); };
+                    im.src = objUrl;
+                });
+                URL.revokeObjectURL(objUrl); objUrl = null;
+                if (fInp) fInp.value = ''; if (cInp) cInp.value = '';
+
+                var maxW = 1200;
+                var sc = img.naturalWidth > maxW ? (maxW / img.naturalWidth) : 1;
+                canvas.width = Math.max(1, Math.round(img.naturalWidth * sc));
+                canvas.height = Math.max(1, Math.round(img.naturalHeight * sc));
+                var ctx = canvas.getContext('2d');
+                if (ctx) ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+
+                var Tesseract = await loadTraderTesseract();
+                var res = await Tesseract.recognize(canvas, 'eng', {
+                    logger: function(m) {
+                        if (statusEl && m && m.status === 'recognizing text' && typeof m.progress === 'number') {
+                            statusEl.textContent = '🔍 Scanning receipt... ' + Math.round(m.progress * 100) + '%';
+                        }
+                    }
+                });
+                var list = extractTraderReceiptAmounts(res && res.data && res.data.text ? res.data.text : '');
+                if (statusEl) {
+                    statusEl.textContent = list.length > 0
+                        ? '✅ Found Ksh ' + Number(list[0].amount).toLocaleString() + ' — image wiped from memory.'
+                        : '⚠️ No clear total detected — type it below (image wiped).';
+                }
+                renderTraderScanResult(list);
+            } catch (e) {
+                if (statusEl) statusEl.textContent = '⚠️ On-device scan failed — please enter the amount manually.';
+            } finally {
+                if (objUrl) { try { URL.revokeObjectURL(objUrl); } catch (er) {} }
+                if (fInp) fInp.value = ''; if (cInp) cInp.value = '';
+                canvas.width = 0; canvas.height = 0;
+            }
+        }
+
+        document.addEventListener('DOMContentLoaded', function() {
+            var tf = document.getElementById('trader-ocr-file');
+            if (tf) tf.addEventListener('change', function(ev) { if (ev.target.files && ev.target.files[0]) handleTraderScanFile(ev.target.files[0]); });
+            var tc = document.getElementById('trader-ocr-camera');
+            if (tc) tc.addEventListener('change', function(ev) { if (ev.target.files && ev.target.files[0]) handleTraderScanFile(ev.target.files[0]); });
+        });
 
         window.recalcTraderCloseoutPreview = recalcTraderCloseoutPreview;
         window.calcMarginEstimator = calcMarginEstimator;

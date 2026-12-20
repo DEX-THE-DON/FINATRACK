@@ -5,6 +5,7 @@ import { toDecimal } from '../utils/math';
 import { buildCookieOptions, parseSafeAmount, parseSafeDate, sanitizeRedirectPath, sanitizeText } from '../utils/security';
 import { computeDailyQuest, DailyTargetMode } from '../utils/dailyQuest';
 import { saveUserPreferences } from '../utils/userPrefs';
+import { buildObligationsAlarmsIcs } from '../utils/riderTools';
 
 export const traderRoutes = new Hono<{ Bindings: AppEnv }>();
 
@@ -385,5 +386,34 @@ traderRoutes.post('/trader/daily-quest/reroll', async (c) => {
 
   const sep = returnTo.includes('?') ? '&' : '?';
   return c.redirect(`${returnTo}${sep}toast=${encodeURIComponent(msg)}`, 303);
+});
+
+// Download recurring Trader Stall & Credit follow-up phone alarms (.ics)
+traderRoutes.get('/trader/alarms.ics', async (c) => {
+  const credits = getSavedTraderCredits(c)
+    .filter((cr: any) => String(cr.status || '').toUpperCase() !== 'PAID')
+    .map((cr: any) => ({
+      name: cr.customer_name || 'Customer Credit',
+      amount: Number(cr.amount || 0),
+      due_date: cr.due_date,
+      debt_type: 'OWED_TO_ME',
+    }));
+
+  let baseUrl = 'https://finatrack.pages.dev/trader';
+  try {
+    baseUrl = `${new URL(c.req.url).origin}/trader`;
+  } catch {}
+
+  const ics = buildObligationsAlarmsIcs({
+    loans: credits,
+    traderMode: true,
+    baseUrl,
+  });
+
+  return c.body(ics, 200, {
+    'Content-Type': 'text/calendar; charset=utf-8',
+    'Content-Disposition': 'attachment; filename="finatrack-trader-alarms.ics"',
+    'Cache-Control': 'no-store',
+  });
 });
 

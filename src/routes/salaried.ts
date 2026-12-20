@@ -2,7 +2,8 @@ import { Hono } from 'hono';
 import { getCookie, setCookie } from 'hono/cookie';
 import { AppEnv, getRequestContext, scopeQueryByOwner } from '../db/supabase';
 import { toDecimal, allocateWaterfallSplit } from '../utils/math';
-import { resolveEffectiveAllocationRules } from './finance';
+import { resolveEffectiveAllocationRules, getRecurringBills } from './finance';
+import { buildObligationsAlarmsIcs } from '../utils/riderTools';
 import { buildCookieOptions, parseSafeAmount, parseSafeDate, parseSafeInt, sanitizeText } from '../utils/security';
 
 export const salariedRoutes = new Hono<{ Bindings: AppEnv }>();
@@ -732,6 +733,45 @@ salariedRoutes.post('/salaried/loans/delete/:id', async (c) => {
   saveSalariedLoansCookie(c, cookieLoans);
 
   return c.redirect('/salaried?toast=Loan+or+credit+record+deleted#salaried-loans-card', 303);
+});
+
+// Download recurring Payday, Bills & Loans phone alarms (.ics)
+salariedRoutes.get('/salaried/alarms.ics', async (c) => {
+  const { supabase, userId } = await getRequestContext(c);
+  const cfg = getSalariedConfig(c);
+  const bills = getRecurringBills(c).filter((b: any) => !b.is_paid_this_month);
+  let dbLoans: any[] = [];
+  try {
+    const { data } = await scopeQueryByOwner(supabase.from('debts').select('*'), userId);
+    if (Array.isArray(data)) dbLoans = data;
+  } catch (e) {}
+  const activeLoans = resolveEffectiveSalariedLoans(c, dbLoans)
+    .filter((l: any) => String(l.status || '').toUpperCase() !== 'PAID')
+    .map((l: any) => ({
+      name: l.loan_category || l.person_name || 'Loan',
+      person_name: l.person_name,
+      remaining: Math.max(0, Number(l.total_amount || 0) - Number(l.paid_amount || 0)),
+      due_date: l.due_date,
+      debt_type: l.debt_type,
+    }));
+
+  let baseUrl = 'https://finatrack.pages.dev/salaried';
+  try {
+    baseUrl = `${new URL(c.req.url).origin}/salaried`;
+  } catch {}
+
+  const ics = buildObligationsAlarmsIcs({
+    bills,
+    loans: activeLoans,
+    paydayDay: Number(cfg.payday_day || 28),
+    baseUrl,
+  });
+
+  return c.body(ics, 200, {
+    'Content-Type': 'text/calendar; charset=utf-8',
+    'Content-Disposition': 'attachment; filename="finatrack-payday-alarms.ics"',
+    'Cache-Control': 'no-store',
+  });
 });
 
 

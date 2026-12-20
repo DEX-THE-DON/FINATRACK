@@ -8,6 +8,7 @@ import {
   generateRandomToken,
   getClientIp,
   isSecureRequest,
+  sanitizeText,
   timingSafeEqual,
 } from './utils/security';
 import { financeRoutes, resolveEffectiveAllocationRules, getSavedAllocationRules, getRecurringBills, reconcileRecurringBillsAndTransactions, doesTransactionMatchRecurringBill, getSavedGoalHorizons, resolveGoalHorizon, getSavedMmfSettings, saveMmfSettingsCookie, ALL_USER_DATA_COOKIES, clearAllUserDataCookies, getLastSmartBatch, getSmsBalanceDrift } from './routes/finance';
@@ -1743,6 +1744,18 @@ app.post('/profile/switch', async (c) => {
   const targetRoute = profile.primaryRoute;
   const toastMsg = encodeURIComponent(`Switched to ${profile.label} Mode ${profile.icon}`);
   return c.redirect(`${targetRoute}?toast=${toastMsg}`, 303);
+});
+
+// Fallback GET /share-target handler when SW is not yet controlling the client
+app.get('/share-target', (c) => {
+  const title = sanitizeText(c.req.query('title') || '', 300);
+  const text = sanitizeText(c.req.query('text') || '', 700);
+  const sharedUrl = sanitizeText(c.req.query('url') || '', 300);
+  const combined = [text, title, sharedUrl].filter(Boolean).join(' ').slice(0, 1000).trim();
+  if (combined) {
+    return c.redirect(`/?shared_text=${encodeURIComponent(combined)}#smart-autopilot-hub`, 303);
+  }
+  return c.redirect('/rider?auto_scan=1#live-shift-card', 303);
 });
 
 // ------------------------------------------------------------------------------

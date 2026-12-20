@@ -6083,7 +6083,10 @@ export function renderFinanceDashboard(data: any): string {
                         <p class="text-xs text-gray-500 dark:text-gray-400">Tick off Rent, KPLC tokens, WiFi, SHA/NHIF &amp; standing orders — automatically syncs with your Monthly Expenses &amp; Category Budgets.</p>
                     </div>
                 </div>
-                <div class="flex items-center gap-2 shrink-0">
+                <div class="flex flex-wrap items-center gap-2 shrink-0">
+                    <a href="/finance/alarms.ics" id="finance-alarms-ics-btn" class="px-3 py-2 bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/60 dark:hover:bg-amber-900 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 rounded-xl text-xs font-extrabold transition active:scale-95" title="Download recurring Bill &amp; Loan phone alarms (.ics)">
+                        📅 Bill &amp; Loan Alarms (.ics)
+                    </a>
                     <form action="/finance/bills/sync-expenses" method="POST" class="inline">
                         <button type="submit" class="px-3 py-2 bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/70 dark:hover:bg-emerald-900 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 rounded-xl text-xs font-extrabold transition active:scale-95" title="Reconcile all Recurring Bills &amp; Standing Orders with Monthly Expenses">
                             🔄 Sync Expenses
@@ -7480,6 +7483,22 @@ export function renderFinanceDashboard(data: any): string {
         document.addEventListener('DOMContentLoaded', () => {
             renderHomeOfflineBanner();
             if (navigator.onLine) flushHomeOfflineQueue();
+            // Handle Android Share Target ?shared_text= into Smart Entry input (XSS-safe .value only)
+            try {
+                const qs = new URLSearchParams(window.location.search);
+                const sharedText = qs.get('shared_text');
+                if (sharedText) {
+                    const inp = document.getElementById('smart-command-input');
+                    if (inp) {
+                        inp.value = sharedText.slice(0, 1000);
+                        inp.focus();
+                        if (typeof previewSmartCommand === 'function') previewSmartCommand();
+                    }
+                    qs.delete('shared_text');
+                    const cleanUrl = window.location.pathname + (qs.toString() ? '?' + qs.toString() : '') + window.location.hash;
+                    window.history.replaceState({}, '', cleanUrl);
+                }
+            } catch (e) {}
             const homeSmartForm = document.getElementById('home-smart-entry-form');
             if (homeSmartForm) {
                 homeSmartForm.addEventListener('submit', (ev) => {
