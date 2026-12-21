@@ -1,5 +1,6 @@
 import { TraderCloseoutLog, TraderCustomerCredit, TraderConfig } from '../routes/trader';
 import { escapeHtml } from '../utils/security';
+import { renderGlobalSearchButton, renderGlobalSearchModal } from './globalSearchPartial';
 
 export function renderTraderDashboard(data: {
   username?: string;
@@ -160,6 +161,8 @@ export function renderTraderDashboard(data: {
 
             <!-- Profile Mode Switcher Pill & Navigation Links -->
             <div class="flex items-center gap-1.5 sm:gap-2.5">
+                ${renderGlobalSearchButton()}
+
                 <!-- Profile Switcher Button -->
                 <button type="button" onclick="openProfileModal()" class="px-2.5 sm:px-3 py-1.5 bg-emerald-50 dark:bg-emerald-950/70 hover:bg-emerald-100 dark:hover:bg-emerald-900 border border-emerald-300 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 rounded-xl text-xs font-black transition active:scale-95 flex items-center gap-1 shadow-2xs">
                     <span>🥬 <span class="hidden sm:inline">Mama Mboga Mode</span><span class="sm:hidden">Soko</span></span>
@@ -1174,6 +1177,7 @@ export function renderTraderDashboard(data: {
         window.startVoiceSmartEntry = startVoiceSmartEntry;
         window.toggleDarkMode = toggleDarkMode;
     </script>
+    ${renderGlobalSearchModal({ currentHub: '/trader' })}
 </body>
 </html>`;
 }

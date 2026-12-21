@@ -1,4 +1,5 @@
 import { escapeHtml, safeJsonForScript } from '../utils/security';
+import { renderGlobalSearchButton, renderGlobalSearchModal } from './globalSearchPartial';
 import {
   computeBestHoursAndDays,
   computeFuelEfficiencyDrift,
@@ -3459,6 +3460,8 @@ export function renderRiderDashboard(data: any): string {
                     </div>
                 </div>`;
                 })()}
+
+                ${renderGlobalSearchButton()}
 
                 <button type="button" onclick="openRiderPinModal()" class="px-2 sm:px-2.5 py-1.5 rounded-xl bg-indigo-50 dark:bg-indigo-950/70 border border-indigo-300 dark:border-indigo-700 text-indigo-700 dark:text-indigo-300 text-xs font-extrabold hover:bg-indigo-100 dark:hover:bg-indigo-900 transition flex items-center gap-1" title="4-Digit Quick PIN (Roadside Gloves Unlock & Screen Lock)">
                     <span>🔢</span>
@@ -8746,6 +8749,7 @@ export function renderRiderDashboard(data: any): string {
 
         window.addEventListener('online', flushOfflineSmartQueue);
     </script>
+    ${renderGlobalSearchModal({ currentHub: '/rider', accounts })}
 </body>
 </html>`;
 }

@@ -1,6 +1,7 @@
 import { SalariedConfig, SalariedLoanRecord, calculateDaysUntilPayday, calculateKenyanPayslip } from '../routes/salaried';
 import { calculateDebtDeadline } from '../utils/math';
 import { escapeHtml } from '../utils/security';
+import { renderGlobalSearchButton, renderGlobalSearchModal } from './globalSearchPartial';
 
 export function renderSalariedDashboard(data: {
   username?: string;
@@ -167,6 +168,8 @@ export function renderSalariedDashboard(data: {
 
             <!-- Profile Mode Switcher Pill & Navigation Links -->
             <div class="flex items-center gap-1.5 sm:gap-2.5">
+                ${renderGlobalSearchButton()}
+
                 <!-- Profile Switcher Button -->
                 <button type="button" onclick="openProfileModal()" class="px-2.5 sm:px-3 py-1.5 bg-indigo-50 dark:bg-indigo-950/70 hover:bg-indigo-100 dark:hover:bg-indigo-900 border border-indigo-300 dark:border-indigo-800 text-indigo-800 dark:text-indigo-300 rounded-xl text-xs font-black transition active:scale-95 flex items-center gap-1 shadow-2xs">
                     <span>💼 <span class="hidden sm:inline">Salaried Mode</span><span class="sm:hidden">Salaried</span></span>
@@ -1184,6 +1187,7 @@ export function renderSalariedDashboard(data: {
         window.recalcKenyanPayslip = recalcKenyanPayslip;
         window.setSalariedGrossPreset = setSalariedGrossPreset;
     </script>
+    ${renderGlobalSearchModal({ currentHub: '/salaried', accounts, debts: salaried_loans })}
 </body>
 </html>`;
 }

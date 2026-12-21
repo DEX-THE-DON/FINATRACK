@@ -1,5 +1,6 @@
 import { sortTransactionsLatestFirst, calculateWeeklyScorecard, calculateTurnoverTax, isTransferTransaction } from '../utils/math';
 import { escapeHtml, safeJsonForScript } from '../utils/security';
+import { renderGlobalSearchButton, renderGlobalSearchModal } from './globalSearchPartial';
 
 export function renderFinanceDashboard(data: any): string {
   const {
@@ -3019,6 +3020,8 @@ export function renderFinanceDashboard(data: any): string {
                     <span class="hidden sm:inline">Install App</span>
                 </button>
 
+                ${renderGlobalSearchButton()}
+
                 <!-- Profile Switcher Button -->
                 <button type="button" onclick="openProfileModal()" class="px-2.5 sm:px-3 py-1.5 ${activeProfileBadge} rounded-xl text-xs font-black transition active:scale-95 flex items-center gap-1 shadow-2xs border">
                     <span>${activeProfileIcon} <span class="hidden md:inline">${activeProfileLabel}</span></span>
@@ -3524,6 +3527,9 @@ export function renderFinanceDashboard(data: any): string {
             </button>
             <button onclick="pasteSampleMpesa('batch'); document.getElementById('mpesa-card')?.scrollIntoView({behavior: 'smooth'});" class="flex items-center space-x-1.5 px-3.5 py-2 bg-emerald-50 dark:bg-emerald-950/80 hover:bg-emerald-100 active:scale-95 text-emerald-700 dark:text-emerald-300 text-xs font-bold rounded-xl shadow-xs shrink-0 border border-emerald-200 dark:border-emerald-800 transition">
                 <span>📲 Parse M-Pesa</span>
+            </button>
+            <button onclick="document.getElementById('accounts-card')?.scrollIntoView({behavior: 'smooth'})" class="flex items-center space-x-1.5 px-3.5 py-2 bg-cyan-600 hover:bg-cyan-500 active:scale-95 text-white text-xs font-bold rounded-xl shadow-xs shrink-0 transition">
+                <span>🏦 Accounts</span>
             </button>
             <button onclick="document.getElementById('goals-card')?.scrollIntoView({behavior: 'smooth'})" class="flex items-center space-x-1.5 px-3.5 py-2 bg-purple-600 active:scale-95 text-white text-xs font-bold rounded-xl shadow-xs shrink-0 transition">
                 <span>🏖️ Goals / Malindi</span>
@@ -7710,6 +7716,7 @@ export function renderFinanceDashboard(data: any): string {
         window.startVoiceSmartEntry = startVoiceSmartEntry;
         window.copyWebhookToken = copyWebhookToken;
     </script>
+    ${renderGlobalSearchModal({ currentHub: '/', accounts, debts, goals, bills: recurring_bills })}
 </body>
 </html>`;
 }

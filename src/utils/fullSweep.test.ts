@@ -134,6 +134,17 @@ async function runTests() {
   assert.ok(salariedHtml.indexOf('id="salaried-loan-form-drawer"') < salariedHtml.indexOf('Total Loans Borrowed (I Owe)'), 'Salaried loan drawer must appear above KPI strip');
   console.log('✅ Loan drawer placement, window exports & inline onclick escaping verified');
 
+  // 5b. Verify Global Search & Quick-Jump button + modal across all 4 hubs
+  for (const hubPath of ['/', '/rider', '/trader', '/salaried']) {
+    const hubHtml = await (await app.fetch(new Request(`http://localhost${hubPath}`))).text();
+    assert.ok(hubHtml.includes('id="global-search-trigger-btn"'), `Global Search button missing on ${hubPath}`);
+    assert.ok(hubHtml.includes('id="global-search-modal"'), `Global Search modal missing on ${hubPath}`);
+    assert.ok(hubHtml.includes('id="global-search-input"'), `Global Search input missing on ${hubPath}`);
+    assert.ok(hubHtml.includes('#accounts-card'), `Accounts quick-jump missing in search index on ${hubPath}`);
+  }
+  assert.ok(homeHtml.includes('<span>🏦 Accounts</span>'), 'Finance Hub quick bar missing 1-tap Accounts jump button');
+  console.log('✅ Global Search (🔍 Ctrl+K) & 1-tap Accounts quick-jump verified across all 4 hubs');
+
   // 6. End-to-end Loan CRUD + validation + .ics alarm due_at integration
   const initRes = await app.fetch(new Request('http://localhost/'));
   let jar = mergeJar(getSetCookies(initRes));
