@@ -395,7 +395,10 @@ export async function getRequestContext(c: any) {
             try {
               setCookie(c, 'sb-access-token', token, buildCookieOptions(c, { maxAge: refData.session.expires_in || 3600 }));
               if (refData.session.refresh_token) {
-                setCookie(c, 'sb-refresh-token', refData.session.refresh_token, buildCookieOptions(c, { maxAge: 60 * 60 * 24 * 365 }));
+                setCookie(c, 'sb-refresh-token', refData.session.refresh_token, buildCookieOptions(c, { maxAge: 60 * 60 * 24 * 30 }));
+                if (cookies['finatrack_quick_pin_hash'] || cookies['finatrack_biometric_cred']) {
+                  setCookie(c, 'finatrack_pin_refresh_token', refData.session.refresh_token, buildCookieOptions(c, { maxAge: 60 * 60 * 24 * 30 }));
+                }
               }
             } catch {}
           }

@@ -21,6 +21,7 @@ export function renderRiderDashboard(data: any): string {
     weekly_batch_pot = [],
     smart_holding_pot = null,
     has_quick_pin = false,
+    has_biometric = false,
     time_intelligence = {},
     maintenance_schedules = [],
     compliance_deadlines = [],
@@ -702,6 +703,7 @@ export function renderRiderDashboard(data: any): string {
     </style>
     <script>
         window.HAS_SERVER_RIDER_PIN = ${has_quick_pin ? 'true' : 'false'};
+        window.HAS_SERVER_BIOMETRIC = ${has_biometric ? 'true' : 'false'};
         function escHtml(s) {
             return String(s == null ? '' : s)
                 .replace(/&/g, '&amp;')
@@ -7153,6 +7155,9 @@ export function renderRiderDashboard(data: any): string {
                 </div>
 
                 <div id="rider-pin-error" class="hidden px-3 py-1.5 rounded-lg bg-rose-950/80 border border-rose-500/40 text-rose-300 text-xs font-bold"></div>
+                <button type="button" id="rider-biometric-unlock-btn" onclick="triggerRiderBiometricUnlock()" class="${has_biometric ? '' : 'hidden'} w-full py-2.5 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-slate-950 font-black text-xs shadow-lg transition active:scale-95 flex items-center justify-center gap-2">
+                    <span class="text-base">👆</span> Unlock with Fingerprint
+                </button>
 
                 <div class="grid grid-cols-3 gap-2.5 select-none">
                     <button type="button" onclick="pressRiderPin('1')" class="py-3.5 rounded-2xl bg-slate-800 hover:bg-slate-700 active:bg-indigo-600 text-white text-xl font-black border border-slate-700 shadow">1</button>
@@ -7202,11 +7207,142 @@ export function renderRiderDashboard(data: any): string {
                         🗑️ Remove Quick PIN
                     </button>
                 </form>
+                <div id="rider-biometric-setup-box" class="pt-3 border-t border-slate-800 space-y-2">
+                    <p class="text-xs font-extrabold text-emerald-300">👆 Fingerprint / Face Unlock (WebAuthn)</p>
+                    <p id="rider-biometric-status" class="text-[11px] text-slate-400">${has_biometric ? '✅ Enabled on this device.' : 'Unlock FinaTrack in 1 touch using your phone fingerprint or Face ID.'}</p>
+                    <button type="button" onclick="registerRiderBiometric()" class="w-full py-2.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-slate-950 text-xs font-black transition active:scale-95">
+                        ${has_biometric ? '🔄 Re-Register Fingerprint' : '👆 Enable Fingerprint Unlock'}
+                    </button>
+                    ${has_biometric ? `
+                    <form action="/auth/biometric/clear" method="POST">
+                        <input type="hidden" name="redirect_to" value="/rider">
+                        <button type="submit" class="w-full py-1.5 bg-slate-800 hover:bg-rose-950 text-slate-300 hover:text-rose-300 border border-slate-700 rounded-xl text-[11px] font-bold transition">
+                            🗑️ Remove Fingerprint
+                        </button>
+                    </form>` : ''}
+                </div>
             </div>
         </div>
     </div>
 
     <script>
+        function rdB64uToBytes(b64u) {
+            var pad = b64u.replace(/-/g, '+').replace(/_/g, '/');
+            while (pad.length % 4) pad += '=';
+            var bin = atob(pad);
+            var out = new Uint8Array(bin.length);
+            for (var i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+            return out;
+        }
+        function rdBytesToB64u(buf) {
+            var bytes = new Uint8Array(buf);
+            var bin = '';
+            for (var i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+            return btoa(bin).replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');
+        }
+        function registerRiderBiometric() {
+            var st = document.getElementById('rider-biometric-status');
+            if (!window.PublicKeyCredential || !navigator.credentials) {
+                if (st) st.textContent = '⚠️ Fingerprint/biometrics not supported in this browser.';
+                return;
+            }
+            if (st) st.textContent = '⏳ Starting fingerprint setup...';
+            fetch('/auth/biometric/register/options', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': getCsrfToken() },
+                body: '{}'
+            }).then(function(r) {
+                return r.json().then(function(d) { return { ok: r.ok, data: d }; });
+            }).then(function(res) {
+                if (!res.ok || !res.data || !res.data.challenge) throw new Error((res.data && res.data.error) || 'Please log in with Email & Password first.');
+                var o = res.data;
+                return navigator.credentials.create({
+                    publicKey: {
+                        challenge: rdB64uToBytes(o.challenge),
+                        rp: o.rp,
+                        user: { id: rdB64uToBytes(o.user.id), name: o.user.name, displayName: o.user.displayName },
+                        pubKeyCredParams: o.pubKeyCredParams,
+                        authenticatorSelection: o.authenticatorSelection,
+                        timeout: o.timeout || 60000,
+                        attestation: 'none'
+                    }
+                });
+            }).then(function(cred) {
+                if (!cred || !cred.response) throw new Error('Setup cancelled.');
+                var spki = typeof cred.response.getPublicKey === 'function' ? cred.response.getPublicKey() : null;
+                return fetch('/auth/biometric/register/verify', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': getCsrfToken() },
+                    body: JSON.stringify({
+                        credentialId: rdBytesToB64u(cred.rawId),
+                        clientDataJSON: rdBytesToB64u(cred.response.clientDataJSON),
+                        authenticatorData: rdBytesToB64u(cred.response.getAuthenticatorData ? cred.response.getAuthenticatorData() : new ArrayBuffer(0)),
+                        publicKeySpki: spki ? rdBytesToB64u(spki) : undefined
+                    })
+                });
+            }).then(function(r) {
+                return r.json().then(function(d) { return { ok: r.ok, data: d }; });
+            }).then(function(res) {
+                if (res.ok && res.data && res.data.success) {
+                    if (st) st.textContent = '✅ Fingerprint Unlock enabled! Reloading...';
+                    window.HAS_SERVER_BIOMETRIC = true;
+                    setTimeout(function() { window.location.reload(); }, 600);
+                } else {
+                    if (st) st.textContent = '⚠️ ' + ((res.data && res.data.error) || 'Could not save fingerprint.');
+                }
+            }).catch(function(err) {
+                if (st) st.textContent = '⚠️ ' + ((err && err.message) || 'Fingerprint setup cancelled.');
+            });
+        }
+        function triggerRiderBiometricUnlock() {
+            var errEl = document.getElementById('rider-pin-error');
+            if (!window.PublicKeyCredential || !navigator.credentials) return;
+            fetch('/auth/biometric/login/options', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': getCsrfToken() },
+                body: '{}'
+            }).then(function(r) {
+                return r.json().then(function(d) { return { ok: r.ok, data: d }; });
+            }).then(function(res) {
+                if (!res.ok || !res.data || !res.data.challenge) throw new Error((res.data && res.data.error) || 'Fingerprint not enabled yet.');
+                var o = res.data;
+                return navigator.credentials.get({
+                    publicKey: {
+                        challenge: rdB64uToBytes(o.challenge),
+                        rpId: o.rpId,
+                        allowCredentials: (o.allowCredentials || []).map(function(cr) { return { id: rdB64uToBytes(cr.id), type: 'public-key' }; }),
+                        userVerification: 'required',
+                        timeout: o.timeout || 60000
+                    }
+                });
+            }).then(function(cred) {
+                if (!cred || !cred.response) throw new Error('Scan cancelled.');
+                return fetch('/auth/biometric/login/verify', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': getCsrfToken() },
+                    body: JSON.stringify({
+                        credentialId: rdBytesToB64u(cred.rawId),
+                        clientDataJSON: rdBytesToB64u(cred.response.clientDataJSON),
+                        authenticatorData: rdBytesToB64u(cred.response.authenticatorData),
+                        signature: rdBytesToB64u(cred.response.signature),
+                        redirect_to: '/rider'
+                    })
+                });
+            }).then(function(r) {
+                return r.json().then(function(d) { return { ok: r.ok, data: d }; });
+            }).then(function(res) {
+                if (res.ok && res.data && res.data.redirect_to) {
+                    window.location.href = res.data.redirect_to;
+                    return;
+                }
+                if (errEl) { errEl.textContent = (res.data && res.data.error) || 'Fingerprint failed.'; errEl.classList.remove('hidden'); }
+            }).catch(function(err) {
+                if (errEl) { errEl.textContent = (err && err.message) || 'Fingerprint cancelled.'; errEl.classList.remove('hidden'); }
+            });
+        }
+        window.registerRiderBiometric = registerRiderBiometric;
+        window.triggerRiderBiometricUnlock = triggerRiderBiometricUnlock;
+
         function openProfileModal() {
             document.getElementById('profile-switcher-modal')?.classList.remove('hidden');
         }
@@ -7358,30 +7494,47 @@ export function renderRiderDashboard(data: any): string {
         function verifyRiderPinModal() {
             var errEl = document.getElementById('rider-pin-error');
             if (/^\\d{4}$/.test(riderPinBuf)) {
+                var entered = riderPinBuf;
                 if (errEl) errEl.classList.add('hidden');
-                riderPinStrikes = 0;
-                closeRiderPinModal();
                 try { localStorage.removeItem('finatrack_quick_pin'); } catch(e) {}
-                var f = document.createElement('form');
-                f.method = 'POST';
-                f.action = '/auth/pin/verify';
-                var csrfInp = document.createElement('input');
-                csrfInp.type = 'hidden';
-                csrfInp.name = '_csrf';
-                csrfInp.value = getCsrfToken();
-                f.appendChild(csrfInp);
-                var inp = document.createElement('input');
-                inp.type = 'hidden';
-                inp.name = 'pin';
-                inp.value = riderPinBuf;
-                f.appendChild(inp);
-                var redir = document.createElement('input');
-                redir.type = 'hidden';
-                redir.name = 'redirect_to';
-                redir.value = '/rider';
-                f.appendChild(redir);
-                document.body.appendChild(f);
-                f.submit();
+                fetch('/auth/pin/verify', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/x-www-form-urlencoded',
+                        'Accept': 'application/json',
+                        'X-CSRF-Token': getCsrfToken()
+                    },
+                    body: 'pin=' + encodeURIComponent(entered) + '&redirect_to=' + encodeURIComponent('/rider')
+                }).then(function(res) {
+                    return res.json().then(function(data) { return { ok: res.ok, data: data }; });
+                }).then(function(res) {
+                    if (res.ok && res.data && res.data.success) {
+                        riderPinStrikes = 0;
+                        closeRiderPinModal();
+                        window.location.href = res.data.redirect_to || '/rider';
+                        return;
+                    }
+                    if (res.data && res.data.code === 'SESSION_EXPIRED') {
+                        window.location.href = res.data.redirect_to || '/login?pin_fallback=1&redirect_to=/rider';
+                        return;
+                    }
+                    riderPinStrikes += 1;
+                    riderPinBuf = '';
+                    renderRiderPinDots();
+                    var rem = 3 - riderPinStrikes;
+                    if (riderPinStrikes >= 3) {
+                        window.location.href = '/login?pin_fallback=1&redirect_to=/rider';
+                        return;
+                    }
+                    if (errEl) {
+                        errEl.textContent = (res.data && res.data.error ? res.data.error : 'Incorrect 4-digit PIN.') + ' (' + rem + ' tries left)';
+                        errEl.classList.remove('hidden');
+                    }
+                }).catch(function() {
+                    if (errEl) { errEl.textContent = 'Network error verifying PIN. Try again.'; errEl.classList.remove('hidden'); }
+                    riderPinBuf = '';
+                    renderRiderPinDots();
+                });
                 return;
             }
             riderPinStrikes += 1;

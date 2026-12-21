@@ -232,12 +232,20 @@ let ephemeralProcessSecret: string | null = null;
  */
 export function getSigningSecret(env?: any): string {
   const procEnv = typeof process !== 'undefined' && process.env ? process.env : ({} as Record<string, string | undefined>);
-  const configured =
-    (env && (env.SESSION_SECRET || env.APP_SECRET)) ||
-    procEnv.SESSION_SECRET ||
-    procEnv.APP_SECRET;
-  if (configured && String(configured).trim().length >= 16) {
-    return String(configured).trim();
+  const candidates = [
+    env?.SESSION_SECRET,
+    procEnv.SESSION_SECRET,
+    env?.APP_SECRET,
+    procEnv.APP_SECRET,
+    env?.PAYSTACK_SECRET_KEY,
+    procEnv.PAYSTACK_SECRET_KEY,
+    env?.SUPABASE_SERVICE_ROLE_KEY,
+    procEnv.SUPABASE_SERVICE_ROLE_KEY,
+  ];
+  for (const val of candidates) {
+    if (val && String(val).trim().length >= 16) {
+      return String(val).trim();
+    }
   }
   if (!ephemeralProcessSecret) {
     ephemeralProcessSecret = generateRandomToken(32);
@@ -489,6 +497,9 @@ export const ALL_AUTH_COOKIES = [
   'finatrack_quick_pin',
   'finatrack_quick_pin_hash',
   'finatrack_has_pin',
+  'finatrack_biometric_cred',
+  'finatrack_has_biometric',
+  'finatrack_webauthn_challenge',
   'finatrack_session_sig',
 ] as const;
 

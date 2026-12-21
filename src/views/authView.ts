@@ -1,8 +1,9 @@
 import { escapeHtml } from '../utils/security';
 
-export function renderAuthView(data: { mode?: 'login' | 'signup'; toast?: string; has_quick_pin?: boolean } = {}): string {
-  const { mode = 'signup', toast = '', has_quick_pin = false } = data;
+export function renderAuthView(data: { mode?: 'login' | 'signup'; toast?: string; has_quick_pin?: boolean; has_biometric?: boolean } = {}): string {
+  const { mode = 'signup', toast = '', has_quick_pin = false, has_biometric = false } = data;
   const isLogin = mode === 'login';
+  const hasQuickUnlock = Boolean(has_quick_pin || has_biometric);
 
   return `<!DOCTYPE html>
 <html lang="en" class="h-full">
@@ -378,23 +379,27 @@ export function renderAuthView(data: { mode?: 'login' | 'signup'; toast?: string
                             <p class="text-xs text-slate-400 mt-1">Unlock with your 4-digit PIN or email &amp; password.</p>
                         </div>
 
-                        <!-- Login Mode Switcher Tabs: 🔢 4-Digit Quick PIN vs ✉️ Email + Password -->
+                        <!-- Login Mode Switcher Tabs: 🔢 Quick PIN / Fingerprint vs ✉️ Email + Password -->
                         <div class="grid grid-cols-2 gap-1.5 p-1 bg-slate-950/80 rounded-2xl border border-slate-800 text-xs font-bold mb-4">
-                            <button type="button" id="tab-login-pin" onclick="switchLoginMethod('pin')" class="py-2 rounded-xl ${has_quick_pin ? 'bg-indigo-600 text-white shadow-md' : 'text-slate-400 hover:text-white'} transition flex items-center justify-center gap-1.5">
-                                <span>🔢</span> 4-Digit Quick PIN
+                            <button type="button" id="tab-login-pin" onclick="switchLoginMethod('pin')" class="py-2 rounded-xl ${hasQuickUnlock ? 'bg-indigo-600 text-white shadow-md' : 'text-slate-400 hover:text-white'} transition flex items-center justify-center gap-1.5">
+                                <span>👆</span> PIN / Fingerprint
                             </button>
-                            <button type="button" id="tab-login-email" onclick="switchLoginMethod('email')" class="py-2 rounded-xl ${has_quick_pin ? 'text-slate-400 hover:text-white' : 'bg-emerald-600 text-white shadow-md'} transition flex items-center justify-center gap-1.5">
+                            <button type="button" id="tab-login-email" onclick="switchLoginMethod('email')" class="py-2 rounded-xl ${hasQuickUnlock ? 'text-slate-400 hover:text-white' : 'bg-emerald-600 text-white shadow-md'} transition flex items-center justify-center gap-1.5">
                                 <span>✉️</span> Email &amp; Password
                             </button>
                         </div>
 
-                        <!-- OPTION 1: INLINE 4-DIGIT QUICK PIN KEYPAD (RIGHT ON LOGIN PAGE) -->
-                        <div id="login-pin-subpanel" class="${has_quick_pin ? '' : 'hidden'} space-y-3.5 text-center">
+                        <!-- OPTION 1: INLINE 4-DIGIT QUICK PIN KEYPAD + FINGERPRINT UNLOCK -->
+                        <div id="login-pin-subpanel" class="${hasQuickUnlock ? '' : 'hidden'} space-y-3.5 text-center">
+                            <button type="button" id="biometric-login-btn" onclick="triggerBiometricLogin()" class="${has_biometric ? '' : 'hidden'} w-full py-3 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-slate-950 font-black text-xs sm:text-sm shadow-lg transition active:scale-95 flex items-center justify-center gap-2">
+                                <span class="text-lg">👆</span> Unlock with Fingerprint / Biometrics
+                            </button>
+
                             <div class="p-2.5 rounded-2xl bg-indigo-950/40 border border-indigo-500/30 text-left flex items-center gap-2.5">
                                 <span class="text-xl shrink-0">⚡</span>
                                 <div>
                                     <p class="text-xs font-bold text-indigo-200">2-Second Fast App Unlock</p>
-                                    <p class="text-[11px] text-slate-400">Enter your 4-digit PIN to restore full authenticated access to Finatrack.</p>
+                                    <p class="text-[11px] text-slate-400">Use Fingerprint or enter your 4-digit PIN to unlock Finatrack.</p>
                                 </div>
                             </div>
 
@@ -440,7 +445,7 @@ export function renderAuthView(data: { mode?: 'login' | 'signup'; toast?: string
                         </div>
 
                         <!-- OPTION 2: EMAIL & PASSWORD FORM (RIGHT ON LOGIN PAGE) -->
-                        <div id="login-email-subpanel" class="${has_quick_pin ? 'hidden' : ''}">
+                        <div id="login-email-subpanel" class="${hasQuickUnlock ? 'hidden' : ''}">
 
                         <form id="login-form" action="/auth/login" method="POST" class="space-y-4">
                             <div>
@@ -601,6 +606,7 @@ export function renderAuthView(data: { mode?: 'login' | 'signup'; toast?: string
         var pinStrikes = 0;
         var MAX_PIN_STRIKES = 3;
         var HAS_SERVER_QUICK_PIN = ${has_quick_pin ? 'true' : 'false'};
+        var HAS_SERVER_BIOMETRIC = ${has_biometric ? 'true' : 'false'};
 
         function getCsrfToken() {
             var meta = document.querySelector('meta[name="csrf-token"]');
@@ -617,6 +623,110 @@ export function renderAuthView(data: { mode?: 'login' | 'signup'; toast?: string
                 return false;
             }
         }
+
+        function hasSavedBiometric() {
+            if (!window.PublicKeyCredential) return false;
+            if (HAS_SERVER_BIOMETRIC) return true;
+            try {
+                return /(?:^|;\\s*)finatrack_has_biometric=1(?:;|$)/.test(document.cookie);
+            } catch (e) {
+                return false;
+            }
+        }
+
+        function b64uToBytes(b64u) {
+            var pad = b64u.replace(/-/g, '+').replace(/_/g, '/');
+            while (pad.length % 4) pad += '=';
+            var bin = atob(pad);
+            var out = new Uint8Array(bin.length);
+            for (var i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+            return out;
+        }
+
+        function bytesToB64u(buf) {
+            var bytes = new Uint8Array(buf);
+            var bin = '';
+            for (var i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+            return btoa(bin).replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');
+        }
+
+        function showPinError(msg) {
+            var errEl = document.getElementById('quick-pin-error');
+            if (!errEl) return;
+            errEl.textContent = msg;
+            errEl.className = 'px-3 py-1.5 rounded-xl bg-rose-950/70 border border-rose-500/40 text-rose-300 text-xs font-bold';
+            errEl.classList.remove('hidden');
+        }
+
+        function triggerBiometricLogin() {
+            if (!window.PublicKeyCredential || !navigator.credentials) {
+                showPinError('Fingerprint Unlock is not supported on this browser.');
+                return;
+            }
+            var targetUrl = getRedirectTarget();
+            var btn = document.getElementById('biometric-login-btn');
+            if (btn) btn.disabled = true;
+
+            fetch('/auth/biometric/login/options', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'X-CSRF-Token': getCsrfToken()
+                },
+                body: '{}'
+            }).then(function(r) {
+                return r.json().then(function(d) { return { ok: r.ok, data: d }; });
+            }).then(function(res) {
+                if (!res.ok || !res.data || !res.data.challenge) {
+                    throw new Error((res.data && res.data.error) || 'Fingerprint not registered on this device.');
+                }
+                var opts = res.data;
+                return navigator.credentials.get({
+                    publicKey: {
+                        challenge: b64uToBytes(opts.challenge),
+                        rpId: opts.rpId,
+                        allowCredentials: (opts.allowCredentials || []).map(function(cr) {
+                            return { id: b64uToBytes(cr.id), type: 'public-key' };
+                        }),
+                        userVerification: 'required',
+                        timeout: opts.timeout || 60000
+                    }
+                });
+            }).then(function(cred) {
+                if (!cred || !cred.response) throw new Error('Fingerprint scan cancelled.');
+                return fetch('/auth/biometric/login/verify', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'X-CSRF-Token': getCsrfToken()
+                    },
+                    body: JSON.stringify({
+                        credentialId: bytesToB64u(cred.rawId),
+                        clientDataJSON: bytesToB64u(cred.response.clientDataJSON),
+                        authenticatorData: bytesToB64u(cred.response.authenticatorData),
+                        signature: bytesToB64u(cred.response.signature),
+                        redirect_to: targetUrl
+                    })
+                });
+            }).then(function(r) {
+                return r.json().then(function(d) { return { ok: r.ok, data: d }; });
+            }).then(function(res) {
+                if (res.ok && res.data && res.data.redirect_to) {
+                    window.location.href = res.data.redirect_to;
+                    return;
+                }
+                if (res.data && res.data.code === 'SESSION_EXPIRED') {
+                    fallbackToMasterLogin(res.data.error || 'Please sign in once with Email + Password.');
+                    return;
+                }
+                showPinError((res.data && res.data.error) || 'Fingerprint verification failed.');
+            }).catch(function(err) {
+                showPinError((err && err.message) ? err.message : 'Fingerprint scan cancelled or failed.');
+            }).finally(function() {
+                if (btn) btn.disabled = false;
+            });
+        }
+        window.triggerBiometricLogin = triggerBiometricLogin;
 
         function updatePinDotsUI() {
             var dots = document.querySelectorAll('#quick-pin-dots .pin-dot');
@@ -765,13 +875,36 @@ export function renderAuthView(data: { mode?: 'login' | 'signup'; toast?: string
                             return;
                         }
                         return res.json().then(function(data) {
+                            if (res.ok && data && data.success) {
+                                window.location.href = data.redirect_to || targetUrl || '/';
+                                return;
+                            }
+                            if (data && data.code === 'WRONG_PIN') {
+                                pinStrikes += 1;
+                                currentPinBuffer = '';
+                                updatePinDotsUI();
+                                if (pinStrikes >= MAX_PIN_STRIKES) {
+                                    fallbackToMasterLogin('⚠️ 3 wrong PIN tries. Please sign in with Email + Password.');
+                                    return;
+                                }
+                                showPinError((data.error || 'Incorrect 4-digit PIN.') + ' (' + (MAX_PIN_STRIKES - pinStrikes) + ' tries left)');
+                                return;
+                            }
+                            if (data && data.code === 'SESSION_EXPIRED') {
+                                fallbackToMasterLogin(data.error || 'PIN matched, but session expired. Sign in once with Email + Password.');
+                                return;
+                            }
                             if (data && data.redirect_to) {
                                 window.location.href = data.redirect_to;
                             } else {
-                                window.location.href = targetUrl || '/';
+                                showPinError((data && data.error) || 'Could not verify PIN. Please try again.');
+                                currentPinBuffer = '';
+                                updatePinDotsUI();
                             }
                         }).catch(function() {
-                            window.location.href = targetUrl || '/';
+                            currentPinBuffer = '';
+                            updatePinDotsUI();
+                            showPinError('Could not verify PIN. Please try again.');
                         });
                     }).catch(function() {
                         if (form) form.submit();
@@ -790,13 +923,19 @@ export function renderAuthView(data: { mode?: 'login' | 'signup'; toast?: string
                 redirInput.value = redirParam;
             }
 
+            var bioBtn = document.getElementById('biometric-login-btn');
+            if (bioBtn) {
+                if (hasSavedBiometric()) bioBtn.classList.remove('hidden');
+                else bioBtn.classList.add('hidden');
+            }
+
             if (params.get('pin_fallback') === '1') {
                 switchLoginMethod('email');
                 fallbackToMasterLogin('⚠️ Master Email + Password required.');
                 return;
             }
 
-            if (params.get('method') === 'pin' || (hasSavedQuickPin() && params.get('method') !== 'email')) {
+            if (params.get('method') === 'pin' || ((hasSavedQuickPin() || hasSavedBiometric()) && params.get('method') !== 'email')) {
                 switchLoginMethod('pin');
             } else {
                 switchLoginMethod('email');

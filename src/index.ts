@@ -1275,6 +1275,7 @@ app.get('/', async (c) => {
     usd_to_kes: USD_TO_KES,
     current_currency: userCurrency,
     has_quick_pin: Boolean(getCookie(c, 'finatrack_quick_pin_hash')),
+    has_biometric: Boolean(getCookie(c, 'finatrack_biometric_cred')),
     toast,
     username,
     is_logged_in: isLoggedIn,
@@ -1600,6 +1601,7 @@ app.get('/rider', async (c) => {
     weekly_batch_pot: syncedBatchPot,
     smart_holding_pot: riderSmartHoldingPot,
     has_quick_pin: Boolean(getCookie(c, 'finatrack_quick_pin_hash')),
+    has_biometric: Boolean(getCookie(c, 'finatrack_biometric_cred')),
     time_intelligence: timeIntelligence,
     maintenance_schedules: resolveEffectiveMaintenanceSchedules(c, maintenance),
     compliance_deadlines: resolveEffectiveComplianceDeadlines(c, compliance),
@@ -1630,22 +1632,25 @@ app.get('/rider', async (c) => {
 app.get('/login', (c) => {
   const toast = c.req.query('toast') || '';
   const hasQuickPin = Boolean(getCookie(c, 'finatrack_quick_pin_hash'));
+  const hasBiometric = Boolean(getCookie(c, 'finatrack_biometric_cred'));
   c.header('Cache-Control', 'no-store, no-cache, must-revalidate, private');
-  return c.html(renderAuthView({ mode: 'login', toast, has_quick_pin: hasQuickPin }));
+  return c.html(renderAuthView({ mode: 'login', toast, has_quick_pin: hasQuickPin, has_biometric: hasBiometric }));
 });
 
 app.get('/signup', (c) => {
   const toast = c.req.query('toast') || '';
   const hasQuickPin = Boolean(getCookie(c, 'finatrack_quick_pin_hash'));
+  const hasBiometric = Boolean(getCookie(c, 'finatrack_biometric_cred'));
   c.header('Cache-Control', 'no-store, no-cache, must-revalidate, private');
-  return c.html(renderAuthView({ mode: 'signup', toast, has_quick_pin: hasQuickPin }));
+  return c.html(renderAuthView({ mode: 'signup', toast, has_quick_pin: hasQuickPin, has_biometric: hasBiometric }));
 });
 
 app.get('/auth', (c) => {
   const toast = c.req.query('toast') || '';
   const hasQuickPin = Boolean(getCookie(c, 'finatrack_quick_pin_hash'));
+  const hasBiometric = Boolean(getCookie(c, 'finatrack_biometric_cred'));
   c.header('Cache-Control', 'no-store, no-cache, must-revalidate, private');
-  return c.html(renderAuthView({ mode: 'login', toast, has_quick_pin: hasQuickPin }));
+  return c.html(renderAuthView({ mode: 'login', toast, has_quick_pin: hasQuickPin, has_biometric: hasBiometric }));
 });
 
 // ------------------------------------------------------------------------------
