@@ -748,10 +748,10 @@ salariedRoutes.get('/salaried/alarms.ics', async (c) => {
   const activeLoans = resolveEffectiveSalariedLoans(c, dbLoans)
     .filter((l: any) => String(l.status || '').toUpperCase() !== 'PAID')
     .map((l: any) => ({
-      name: l.loan_category || l.person_name || 'Loan',
+      name: l.person_name ? (l.loan_category ? `${l.person_name} (${l.loan_category})` : l.person_name) : (l.loan_category || 'Loan'),
       person_name: l.person_name,
       remaining: Math.max(0, Number(l.total_amount || 0) - Number(l.paid_amount || 0)),
-      due_date: l.due_date,
+      due_date: String(l.due_at || l.due_date || '').slice(0, 10),
       debt_type: l.debt_type,
     }));
 

@@ -34,7 +34,7 @@ import { parseSmartCommand, inferSmartBillCategory, filterDuplicateSmsEntries } 
 import { renderFinancialStatement } from '../views/statementView';
 import { Decimal } from 'decimal.js';
 import { getStrictSaverConfig, saveStrictSaverConfigCookie, getSavedRiderLogs, saveRiderLogsCookie, toggleRestDay } from './rider';
-import { getSavedSalariedLoans, saveSalariedLoansCookie, SalariedLoanRecord } from './salaried';
+import { getSavedSalariedLoans, resolveEffectiveSalariedLoans, saveSalariedLoansCookie, SalariedLoanRecord } from './salaried';
 
 export const financeRoutes = new Hono<{ Bindings: AppEnv }>();
 
@@ -1750,6 +1750,10 @@ financeRoutes.post('/debts/create', async (c) => {
 
   const isPaid = rawPaid >= rawTotal && rawTotal > 0;
   const statusVal: 'ACTIVE' | 'PAID' = isPaid ? 'PAID' : 'ACTIVE';
+
+  if (rawTotal <= 0) {
+    return c.redirect(`/?toast=${encodeURIComponent('Please enter a valid loan amount greater than 0.')}#debts-card`, 303);
+  }
 
   let recordId = `loan-${Date.now()}`;
   try {
@@ -3527,21 +3531,20 @@ financeRoutes.post('/finance/daily-logger', async (c) => {
 financeRoutes.get('/finance/alarms.ics', async (c) => {
   const { supabase, userId } = await getRequestContext(c);
   const bills = getRecurringBills(c);
-  let activeLoans: any[] = [];
+  let dbDebts: any[] = [];
   try {
     const { data } = await scopeQueryByOwner(supabase.from('debts').select('*'), userId);
-    if (Array.isArray(data)) {
-      activeLoans = data
-        .filter((d: any) => String(d.status || '').toUpperCase() !== 'PAID')
-        .map((d: any) => ({
-          name: d.person_name || d.description || 'Loan',
-          person_name: d.person_name,
-          remaining: Math.max(0, Number(d.total_amount || 0) - Number(d.paid_amount || 0)),
-          due_date: d.due_date,
-          debt_type: d.debt_type,
-        }));
-    }
+    if (Array.isArray(data)) dbDebts = data;
   } catch (e) {}
+  const activeLoans = resolveEffectiveSalariedLoans(c, dbDebts)
+    .filter((d: any) => String(d.status || '').toUpperCase() !== 'PAID')
+    .map((d: any) => ({
+      name: d.person_name || d.description || 'Loan',
+      person_name: d.person_name,
+      remaining: Math.max(0, Number(d.total_amount || 0) - Number(d.paid_amount || 0)),
+      due_date: String(d.due_at || d.due_date || '').slice(0, 10),
+      debt_type: d.debt_type,
+    }));
 
   let baseUrl = 'https://finatrack.pages.dev/';
   try {

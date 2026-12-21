@@ -584,49 +584,7 @@ export function renderSalariedDashboard(data: {
                 </div>
             </div>
 
-            <!-- 3-Column Summary KPI Strip -->
-            <div class="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
-                <div class="p-4 rounded-2xl bg-rose-50/70 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/60">
-                    <div class="flex items-center justify-between">
-                        <span class="text-[10px] font-black uppercase tracking-wider text-rose-700 dark:text-rose-300">📉 Total Loans Borrowed (I Owe)</span>
-                        <span class="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-rose-200/70 dark:bg-rose-900/70 text-rose-800 dark:text-rose-200">${activeBorrowedLoans.length} Active</span>
-                    </div>
-                    <div class="text-2xl font-black text-rose-600 dark:text-rose-400 mt-1">${formatKes(totalBorrowedRemaining)}</div>
-                    <div class="text-[11px] text-gray-600 dark:text-gray-400 mt-0.5">
-                        ${totalBorrowedMonthlyCheckoff > 0
-                          ? `Monthly Checkoff / Installments: <strong class="text-rose-600 dark:text-rose-400">${formatKes(totalBorrowedMonthlyCheckoff)}/mo</strong>`
-                          : 'SACCO, Salary Advance, Bank, HELB &amp; Mobile Loans'}
-                    </div>
-                </div>
-
-                <div class="p-4 rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900/60">
-                    <div class="flex items-center justify-between">
-                        <span class="text-[10px] font-black uppercase tracking-wider text-emerald-700 dark:text-emerald-300">📈 Total Credited / Lent (Owed to Me)</span>
-                        <span class="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-emerald-200/70 dark:bg-emerald-900/70 text-emerald-800 dark:text-emerald-200">${activeCreditedLoans.length} Active</span>
-                    </div>
-                    <div class="text-2xl font-black text-emerald-600 dark:text-emerald-400 mt-1">${formatKes(totalCreditedRemaining)}</div>
-                    <div class="text-[11px] text-gray-600 dark:text-gray-400 mt-0.5">
-                        Money lent to colleagues, friends, family &amp; side-hustle clients
-                    </div>
-                </div>
-
-                <div class="p-4 rounded-2xl bg-indigo-50/70 dark:bg-slate-950/60 border border-indigo-200 dark:border-indigo-900/60">
-                    <div class="flex items-center justify-between">
-                        <span class="text-[10px] font-black uppercase tracking-wider text-indigo-700 dark:text-indigo-300">⚖️ Net Credit / Debt Position</span>
-                        <span class="text-[10px] font-extrabold px-2 py-0.5 rounded-full ${netCreditPosition >= 0 ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/60 dark:text-emerald-200' : 'bg-amber-100 text-amber-800 dark:bg-amber-900/60 dark:text-amber-200'}">
-                            ${netCreditPosition >= 0 ? 'Net Creditor' : 'Net Borrower'}
-                        </span>
-                    </div>
-                    <div class="text-2xl font-black ${netCreditPosition >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'} mt-1">
-                        ${netCreditPosition >= 0 ? '+' : '-'}${formatKes(Math.abs(netCreditPosition))}
-                    </div>
-                    <div class="text-[11px] text-gray-600 dark:text-gray-400 mt-0.5">
-                        Credited (${formatKes(totalCreditedRemaining)}) minus Borrowed (${formatKes(totalBorrowedRemaining)})
-                    </div>
-                </div>
-            </div>
-
-            <!-- Collapsible New Loan Borrowed / Money Credited Drawer -->
+            <!-- Collapsible New Loan Borrowed / Money Credited Drawer (Directly under header so it opens in view) -->
             <div id="salaried-loan-form-drawer" class="hidden p-5 rounded-2xl bg-gray-50 dark:bg-slate-950/90 border-2 border-indigo-400/60 dark:border-indigo-700 space-y-4">
                 <div class="flex items-center justify-between border-b border-gray-200 dark:border-gray-800 pb-3">
                     <div>
@@ -742,6 +700,48 @@ export function renderSalariedDashboard(data: {
                         </button>
                     </div>
                 </form>
+            </div>
+
+            <!-- 3-Column Summary KPI Strip -->
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                <div class="p-4 rounded-2xl bg-rose-50/70 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/60">
+                    <div class="flex items-center justify-between">
+                        <span class="text-[10px] font-black uppercase tracking-wider text-rose-700 dark:text-rose-300">📉 Total Loans Borrowed (I Owe)</span>
+                        <span class="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-rose-200/70 dark:bg-rose-900/70 text-rose-800 dark:text-rose-200">${activeBorrowedLoans.length} Active</span>
+                    </div>
+                    <div class="text-2xl font-black text-rose-600 dark:text-rose-400 mt-1">${formatKes(totalBorrowedRemaining)}</div>
+                    <div class="text-[11px] text-gray-600 dark:text-gray-400 mt-0.5">
+                        ${totalBorrowedMonthlyCheckoff > 0
+                          ? `Monthly Checkoff / Installments: <strong class="text-rose-600 dark:text-rose-400">${formatKes(totalBorrowedMonthlyCheckoff)}/mo</strong>`
+                          : 'SACCO, Salary Advance, Bank, HELB &amp; Mobile Loans'}
+                    </div>
+                </div>
+
+                <div class="p-4 rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900/60">
+                    <div class="flex items-center justify-between">
+                        <span class="text-[10px] font-black uppercase tracking-wider text-emerald-700 dark:text-emerald-300">📈 Total Credited / Lent (Owed to Me)</span>
+                        <span class="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-emerald-200/70 dark:bg-emerald-900/70 text-emerald-800 dark:text-emerald-200">${activeCreditedLoans.length} Active</span>
+                    </div>
+                    <div class="text-2xl font-black text-emerald-600 dark:text-emerald-400 mt-1">${formatKes(totalCreditedRemaining)}</div>
+                    <div class="text-[11px] text-gray-600 dark:text-gray-400 mt-0.5">
+                        Money lent to colleagues, friends, family &amp; side-hustle clients
+                    </div>
+                </div>
+
+                <div class="p-4 rounded-2xl bg-indigo-50/70 dark:bg-slate-950/60 border border-indigo-200 dark:border-indigo-900/60">
+                    <div class="flex items-center justify-between">
+                        <span class="text-[10px] font-black uppercase tracking-wider text-indigo-700 dark:text-indigo-300">⚖️ Net Credit / Debt Position</span>
+                        <span class="text-[10px] font-extrabold px-2 py-0.5 rounded-full ${netCreditPosition >= 0 ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/60 dark:text-emerald-200' : 'bg-amber-100 text-amber-800 dark:bg-amber-900/60 dark:text-amber-200'}">
+                            ${netCreditPosition >= 0 ? 'Net Creditor' : 'Net Borrower'}
+                        </span>
+                    </div>
+                    <div class="text-2xl font-black ${netCreditPosition >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'} mt-1">
+                        ${netCreditPosition >= 0 ? '+' : '-'}${formatKes(Math.abs(netCreditPosition))}
+                    </div>
+                    <div class="text-[11px] text-gray-600 dark:text-gray-400 mt-0.5">
+                        Credited (${formatKes(totalCreditedRemaining)}) minus Borrowed (${formatKes(totalBorrowedRemaining)})
+                    </div>
+                </div>
             </div>
 
             <!-- Filter Tabs -->
@@ -1087,6 +1087,10 @@ export function renderSalariedDashboard(data: {
                 syncSalariedLoanDirectionUI();
             }
             drawer?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+            setTimeout(() => {
+                const nameEl = document.getElementById('salaried_person_name_input');
+                if (nameEl && typeof nameEl.focus === 'function') nameEl.focus();
+            }, 180);
         }
 
         function closeSalariedLoanForm() {

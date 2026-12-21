@@ -843,9 +843,36 @@ export function renderFinanceDashboard(data: any): string {
             });
         }
 
+        function openNewDebtForm(defaultType) {
+            var container = document.getElementById('new-debt-form-container');
+            if (!container) return;
+            container.classList.remove('hidden');
+            if (defaultType === 'I_OWE' || defaultType === 'OWED_TO_ME') {
+                var sel = container.querySelector('select[name="debt_type"]');
+                if (sel) sel.value = defaultType;
+            }
+            try { container.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); } catch (e) {}
+            setTimeout(function() {
+                var nameInp = container.querySelector('input[name="person_name"]');
+                if (nameInp && nameInp.focus) nameInp.focus();
+            }, 180);
+        }
+
         function toggleDebtForm(id) {
-            const el = document.getElementById('debt-repay-' + id);
-            if (el) el.classList.toggle('hidden');
+            var el = document.getElementById('debt-repay-' + id);
+            if (!el) return;
+            var parentCard = el.closest ? el.closest('.debt-card-item') : null;
+            if (parentCard && parentCard.classList.contains('hidden')) {
+                parentCard.classList.remove('hidden');
+            }
+            el.classList.toggle('hidden');
+            if (!el.classList.contains('hidden')) {
+                try { el.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); } catch (e) {}
+                setTimeout(function() {
+                    var amtInp = el.querySelector('input[name="amount"]');
+                    if (amtInp && amtInp.focus) amtInp.focus();
+                }, 150);
+            }
         }
 
         var accCurrentPage = 1;
@@ -1302,6 +1329,9 @@ export function renderFinanceDashboard(data: any): string {
         window.debtPrevPage = debtPrevPage;
         window.debtGoToPage = debtGoToPage;
         window.applyDebtDisplay = applyDebtDisplay;
+        window.switchDebtTab = switchDebtTab;
+        window.toggleDebtForm = toggleDebtForm;
+        window.openNewDebtForm = openNewDebtForm;
 
         window.txNextPage = txNextPage;
         window.txPrevPage = txPrevPage;
@@ -3823,9 +3853,9 @@ export function renderFinanceDashboard(data: any): string {
                             <p class="text-xs text-gray-500 dark:text-gray-400">Live countdown for upcoming loans, unpaid recurring bills & permits</p>
                         </div>
                     </div>
-                    <a href="#debts-card" onclick="setTimeout(() => document.querySelector('#debts-card input[name=person_name]')?.focus(), 250)" class="px-2.5 py-1.5 bg-indigo-50 dark:bg-indigo-950/70 hover:bg-indigo-100 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 rounded-xl text-[11px] font-extrabold transition shrink-0 self-start sm:self-auto">
+                    <button type="button" onclick="openNewDebtForm('I_OWE')" class="px-2.5 py-1.5 bg-indigo-50 dark:bg-indigo-950/70 hover:bg-indigo-100 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 rounded-xl text-[11px] font-extrabold transition shrink-0 self-start sm:self-auto">
                         + Add Upcoming Loan
-                    </a>
+                    </button>
                 </div>
 
                 <!-- Filter Tabs for Timeline (All / Upcoming Loans / Bills / Docs) -->
@@ -5233,10 +5263,63 @@ export function renderFinanceDashboard(data: any): string {
                 </div>
 
                 <div class="flex flex-wrap items-center gap-2 w-full sm:w-auto justify-between sm:justify-end">
-                    <button type="button" onclick="document.getElementById('new-debt-form-container')?.classList.toggle('hidden')" class="px-3.5 py-2 bg-gradient-to-r from-rose-600 to-amber-600 hover:from-rose-500 hover:to-amber-500 text-white text-xs font-bold rounded-xl transition shadow-xs flex items-center gap-1.5 active:scale-95">
+                    <button type="button" onclick="openNewDebtForm()" class="px-3.5 py-2 bg-gradient-to-r from-rose-600 to-amber-600 hover:from-rose-500 hover:to-amber-500 text-white text-xs font-bold rounded-xl transition shadow-xs flex items-center gap-1.5 active:scale-95">
                         <span>➕ New Loan / Debt</span>
                     </button>
                 </div>
+            </div>
+
+            <!-- Collapsible Create Loan / Debt Form (Immediately under header so it opens in view) -->
+            <div id="new-debt-form-container" class="hidden bg-gray-50 dark:bg-gray-950 p-5 rounded-2xl border-2 border-rose-300 dark:border-rose-700/80 shadow-md space-y-3">
+                <div class="flex justify-between items-center border-b border-gray-200 dark:border-gray-800 pb-2">
+                    <h3 class="text-sm font-bold text-gray-900 dark:text-white flex items-center gap-2">
+                        <span>➕ Record New Loan or Debt</span>
+                    </h3>
+                    <button type="button" onclick="document.getElementById('new-debt-form-container')?.classList.add('hidden')" class="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 text-sm">✕</button>
+                </div>
+                <form action="/debts/create" method="POST" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
+                    <div>
+                        <label class="block text-gray-600 dark:text-gray-400 font-bold mb-1">Debt Direction / Type</label>
+                        <select name="debt_type" class="w-full p-2.5 bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 text-gray-900 dark:text-white rounded-xl font-bold" required>
+                            <option value="I_OWE">🔴 I Borrowed (Loan I Owe - e.g. Hustler, Fuliza, Tala)</option>
+                            <option value="OWED_TO_ME">🟢 I Lent Out (Money Owed to Me - Friend/Advance)</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="block text-gray-600 dark:text-gray-400 font-bold mb-1">Lender / Borrower / Platform Name</label>
+                        <input type="text" name="person_name" placeholder="e.g. Hustler Fund, Fuliza, Tala, Brian Boda" class="w-full p-2.5 bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 text-gray-900 dark:text-white rounded-xl font-semibold" required>
+                    </div>
+                    <div>
+                        <label class="block text-gray-600 dark:text-gray-400 font-bold mb-1">Total Principal (<span class="curr-symbol-label">Ksh</span>)</label>
+                        <input type="number" step="any" min="1" inputmode="decimal" name="total_amount" placeholder="5000" data-placeholder-base="5000" class="w-full p-2.5 bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 text-gray-900 dark:text-white rounded-xl font-bold convertible-placeholder" required>
+                    </div>
+                    <div>
+                        <label class="block text-gray-600 dark:text-gray-400 font-bold mb-1">Already Repaid Amount (<span class="curr-symbol-label">Ksh</span>)</label>
+                        <input type="number" step="any" min="0" inputmode="decimal" name="paid_amount" placeholder="0" data-placeholder-base="0" class="w-full p-2.5 bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 text-gray-900 dark:text-white rounded-xl font-semibold convertible-placeholder">
+                    </div>
+                    <div>
+                        <label class="block text-gray-600 dark:text-gray-400 font-bold mb-1">Due Date / Danger Zone Deadline</label>
+                        <input type="date" name="due_at" value="${today}" class="w-full p-2.5 bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 text-gray-900 dark:text-white rounded-xl font-semibold" required>
+                    </div>
+                    <div>
+                        <label class="block text-gray-600 dark:text-gray-400 font-bold mb-1">Disbursement / Source Account (Optional)</label>
+                        <select name="account_id" class="w-full p-2.5 bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 text-gray-900 dark:text-white rounded-xl font-semibold">
+                            <option value="">-- No Account Link --</option>
+                            ${accounts.map((a: any) => `<option value="${escapeHtml(a.id)}">${escapeHtml(a.name)} (Bal: ${formatKes(a.balance)})</option>`).join('')}
+                        </select>
+                    </div>
+                    <div class="sm:col-span-2 lg:col-span-2 flex items-center gap-3">
+                        <label class="flex items-center space-x-2 text-gray-700 dark:text-gray-300 font-medium cursor-pointer">
+                            <input type="checkbox" name="link_account" value="1" class="rounded border-gray-300 dark:border-gray-700 text-rose-600 focus:ring-rose-500">
+                            <span>Sync initial loan disbursement to account balance & financial ledger</span>
+                        </label>
+                    </div>
+                    <div class="flex items-end">
+                        <button type="submit" class="w-full bg-gradient-to-r from-rose-600 to-amber-600 hover:from-rose-500 hover:to-amber-500 text-white font-bold py-2.5 rounded-xl transition shadow-xs active:scale-95">
+                            Save Loan / Debt
+                        </button>
+                    </div>
+                </form>
             </div>
 
             <!-- Summary KPI Badges (Borrowed vs Lent vs Danger Zone) -->
@@ -5285,59 +5368,6 @@ export function renderFinanceDashboard(data: any): string {
                 </button>
             </div>
 
-            <!-- Collapsible Create Loan / Debt Form -->
-            <div id="new-debt-form-container" class="hidden bg-gray-50 dark:bg-gray-950 p-5 rounded-2xl border border-gray-200 dark:border-rose-900/60 shadow-md space-y-3">
-                <div class="flex justify-between items-center border-b border-gray-200 dark:border-gray-800 pb-2">
-                    <h3 class="text-sm font-bold text-gray-900 dark:text-white flex items-center gap-2">
-                        <span>➕ Record New Loan or Debt</span>
-                    </h3>
-                    <button type="button" onclick="document.getElementById('new-debt-form-container')?.classList.add('hidden')" class="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 text-sm">✕</button>
-                </div>
-                <form action="/debts/create" method="POST" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
-                    <div>
-                        <label class="block text-gray-600 dark:text-gray-400 font-bold mb-1">Debt Direction / Type</label>
-                        <select name="debt_type" class="w-full p-2.5 bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 text-gray-900 dark:text-white rounded-xl font-bold" required>
-                            <option value="I_OWE">🔴 I Borrowed (Loan I Owe - e.g. Hustler, Fuliza, Tala)</option>
-                            <option value="OWED_TO_ME">🟢 I Lent Out (Money Owed to Me - Friend/Advance)</option>
-                        </select>
-                    </div>
-                    <div>
-                        <label class="block text-gray-600 dark:text-gray-400 font-bold mb-1">Lender / Borrower / Platform Name</label>
-                        <input type="text" name="person_name" placeholder="e.g. Hustler Fund, Fuliza, Tala, Brian Boda" class="w-full p-2.5 bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 text-gray-900 dark:text-white rounded-xl font-semibold" required>
-                    </div>
-                    <div>
-                        <label class="block text-gray-600 dark:text-gray-400 font-bold mb-1">Total Principal (<span class="curr-symbol-label">Ksh</span>)</label>
-                        <input type="number" step="any" inputmode="decimal" name="total_amount" placeholder="5000" data-placeholder-base="5000" class="w-full p-2.5 bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 text-gray-900 dark:text-white rounded-xl font-bold convertible-placeholder" required>
-                    </div>
-                    <div>
-                        <label class="block text-gray-600 dark:text-gray-400 font-bold mb-1">Already Repaid Amount (<span class="curr-symbol-label">Ksh</span>)</label>
-                        <input type="number" step="any" inputmode="decimal" name="paid_amount" placeholder="0" data-placeholder-base="0" class="w-full p-2.5 bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 text-gray-900 dark:text-white rounded-xl font-semibold convertible-placeholder">
-                    </div>
-                    <div>
-                        <label class="block text-gray-600 dark:text-gray-400 font-bold mb-1">Due Date / Danger Zone Deadline</label>
-                        <input type="date" name="due_at" value="${today}" class="w-full p-2.5 bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 text-gray-900 dark:text-white rounded-xl font-semibold" required>
-                    </div>
-                    <div>
-                        <label class="block text-gray-600 dark:text-gray-400 font-bold mb-1">Disbursement / Source Account (Optional)</label>
-                        <select name="account_id" class="w-full p-2.5 bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 text-gray-900 dark:text-white rounded-xl font-semibold">
-                            <option value="">-- No Account Link --</option>
-                            ${accounts.map((a: any) => `<option value="${a.id}">${a.name} (Bal: ${formatKes(a.balance)})</option>`).join('')}
-                        </select>
-                    </div>
-                    <div class="sm:col-span-2 lg:col-span-2 flex items-center gap-3">
-                        <label class="flex items-center space-x-2 text-gray-700 dark:text-gray-300 font-medium cursor-pointer">
-                            <input type="checkbox" name="link_account" value="1" class="rounded border-gray-300 dark:border-gray-700 text-rose-600 focus:ring-rose-500">
-                            <span>Sync initial loan disbursement to account balance & financial ledger</span>
-                        </label>
-                    </div>
-                    <div class="flex items-end">
-                        <button type="submit" class="w-full bg-gradient-to-r from-rose-600 to-amber-600 hover:from-rose-500 hover:to-amber-500 text-white font-bold py-2.5 rounded-xl transition shadow-xs active:scale-95">
-                            Save Loan / Debt
-                        </button>
-                    </div>
-                </form>
-            </div>
-
             <!-- Debts Cards Grid -->
             <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                 ${debts.length > 0 ? debts.map((d: any, idx: number) => {
@@ -5348,6 +5378,7 @@ export function renderFinanceDashboard(data: any): string {
                     const paidAmt = Number(d.paid ?? d.paid_amount ?? 0);
                     const remainingAmt = Number(d.remaining ?? Math.max(0, totalAmt - paidAmt));
                     const percent = d.percent ?? (totalAmt > 0 ? Math.min(100, Math.round((paidAmt / totalAmt) * 100)) : 0);
+                    const safeDebtId = escapeHtml(String(d.id || '').replace(/[^a-zA-Z0-9_-]/g, ''));
 
                     return `
                     <div class="debt-card-item ${idx >= 4 ? 'hidden ' : ''}${isDanger ? 'border-2 border-rose-500 ring-2 ring-rose-500/30 shadow-md' : 'border border-gray-200 dark:border-gray-800 shadow-2xs'} bg-gray-50 dark:bg-gray-950 p-4 rounded-xl space-y-3 flex flex-col justify-between transition-all" data-debt-type="${escapeHtml(d.debt_type)}" data-is-danger="${isDanger ? 'true' : 'false'}">
@@ -5417,18 +5448,18 @@ export function renderFinanceDashboard(data: any): string {
                         <!-- Repay / Settle Action Drawer -->
                         <div class="space-y-2 pt-2 border-t border-gray-200 dark:border-gray-800/80">
                             ${!d.is_settled ? `
-                            <button type="button" onclick="toggleDebtForm('${escapeHtml(String(d.id).replace(/[^a-zA-Z0-9_-]/g, ''))}')" class="w-full bg-white dark:bg-gray-800 hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-800 dark:text-white font-bold py-2 rounded-xl text-xs transition border border-gray-200 dark:border-gray-700 shadow-2xs flex items-center justify-center space-x-1 active:scale-95">
+                            <button type="button" onclick="toggleDebtForm('${safeDebtId}')" class="w-full bg-white dark:bg-gray-800 hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-800 dark:text-white font-bold py-2 rounded-xl text-xs transition border border-gray-200 dark:border-gray-700 shadow-2xs flex items-center justify-center space-x-1 active:scale-95">
                                 <span>${isBorrowed ? '💳 Record Repayment' : '📥 Record Collection'}</span>
                             </button>
                             ` : `
                             <p class="text-center text-xs text-emerald-600 dark:text-emerald-400 font-bold py-1">🎉 Fully Settled & Closed</p>
                             `}
 
-                            <div id="debt-repay-${escapeHtml(d.id)}" class="hidden p-3 bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-xl space-y-2.5">
-                                <form action="/debts/repay/${escapeHtml(d.id)}" method="POST" class="space-y-2">
+                            <div id="debt-repay-${safeDebtId}" class="hidden p-3 bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-xl space-y-2.5">
+                                <form action="/debts/repay/${safeDebtId}" method="POST" class="space-y-2">
                                     <div>
                                         <label class="block text-[11px] font-bold text-gray-700 dark:text-gray-300 mb-0.5">Amount to ${isBorrowed ? 'Repay' : 'Collect'} (<span class="curr-symbol-label">Ksh</span>)</label>
-                                        <input type="number" step="any" inputmode="decimal" name="amount" value="${remainingAmt}" max="${remainingAmt}" placeholder="${remainingAmt}" data-placeholder-base="${remainingAmt}" class="w-full p-2 bg-gray-50 dark:bg-gray-950 border border-gray-200 dark:border-gray-600 text-gray-900 dark:text-white rounded-lg text-xs font-bold convertible-placeholder" required>
+                                        <input type="number" step="any" min="1" inputmode="decimal" name="amount" value="${remainingAmt > 0 ? remainingAmt : ''}" placeholder="${remainingAmt}" data-placeholder-base="${remainingAmt}" class="w-full p-2 bg-gray-50 dark:bg-gray-950 border border-gray-200 dark:border-gray-600 text-gray-900 dark:text-white rounded-lg text-xs font-bold convertible-placeholder" required>
                                     </div>
                                     <div>
                                         <label class="block text-[11px] font-bold text-gray-700 dark:text-gray-300 mb-0.5">${isBorrowed ? 'Payment Source Account' : 'Deposit Destination Account'}</label>
@@ -5445,7 +5476,7 @@ export function renderFinanceDashboard(data: any): string {
                                         <button type="submit" class="flex-1 ${isBorrowed ? 'bg-rose-600 hover:bg-rose-500' : 'bg-emerald-600 hover:bg-emerald-500'} text-white font-bold py-1.5 rounded-lg text-xs transition active:scale-95 shadow-2xs">
                                             Confirm ${isBorrowed ? 'Repayment' : 'Collection'}
                                         </button>
-                                        <button type="button" onclick="toggleDebtForm('${d.id}')" class="px-2.5 py-1.5 bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-700 font-semibold rounded-lg text-xs">
+                                        <button type="button" onclick="toggleDebtForm('${safeDebtId}')" class="px-2.5 py-1.5 bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-700 font-semibold rounded-lg text-xs">
                                             Cancel
                                         </button>
                                     </div>
@@ -5454,10 +5485,13 @@ export function renderFinanceDashboard(data: any): string {
                         </div>
                     </div>`;
                 }).join('') : `
-                <div class="md:col-span-3 p-8 text-center bg-gray-50 dark:bg-gray-950 rounded-xl border border-dashed border-gray-200 dark:border-gray-800 space-y-2">
+                <div class="md:col-span-3 p-8 text-center bg-gray-50 dark:bg-gray-950 rounded-xl border border-dashed border-gray-200 dark:border-gray-800 space-y-3">
                     <p class="text-3xl">💳</p>
                     <h4 class="font-bold text-gray-700 dark:text-gray-200">No Loans or Debts Recorded</h4>
                     <p class="text-xs text-gray-500 dark:text-gray-400">Track money you borrowed (Hustler Fund, Fuliza, Tala) or money you lent out with automatic danger zone countdowns!</p>
+                    <button type="button" onclick="openNewDebtForm('I_OWE')" class="px-4 py-2 bg-gradient-to-r from-rose-600 to-amber-600 hover:from-rose-500 hover:to-amber-500 text-white text-xs font-bold rounded-xl shadow-xs transition active:scale-95">
+                        ➕ Record Your First Loan / Debt
+                    </button>
                 </div>`}
             </div>
 
