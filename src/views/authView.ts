@@ -394,6 +394,12 @@ export function renderAuthView(data: { mode?: 'login' | 'signup'; toast?: string
                             <button type="button" id="biometric-login-btn" onclick="triggerBiometricLogin()" class="${has_biometric ? '' : 'hidden'} w-full py-3 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-slate-950 font-black text-xs sm:text-sm shadow-lg transition active:scale-95 flex items-center justify-center gap-2">
                                 <span class="text-lg">👆</span> Unlock with Fingerprint / Biometrics
                             </button>
+                            <div id="biometric-setup-hint" class="${has_biometric ? 'hidden' : ''} p-2.5 rounded-2xl bg-emerald-950/40 border border-emerald-500/30 text-left flex items-center gap-2.5">
+                                <span class="text-lg shrink-0">👆</span>
+                                <p class="text-[11px] text-emerald-200/90 leading-snug">
+                                    <strong>Fingerprint Unlock</strong> not enabled on this device yet — sign in once with Email + Password, then tap <strong>🔐 PIN &amp; Fingerprint</strong> to enable 1-touch unlock.
+                                </p>
+                            </div>
 
                             <div class="p-2.5 rounded-2xl bg-indigo-950/40 border border-indigo-500/30 text-left flex items-center gap-2.5">
                                 <span class="text-xl shrink-0">⚡</span>
@@ -924,9 +930,15 @@ export function renderAuthView(data: { mode?: 'login' | 'signup'; toast?: string
             }
 
             var bioBtn = document.getElementById('biometric-login-btn');
+            var bioHint = document.getElementById('biometric-setup-hint');
             if (bioBtn) {
-                if (hasSavedBiometric()) bioBtn.classList.remove('hidden');
-                else bioBtn.classList.add('hidden');
+                if (hasSavedBiometric()) {
+                    bioBtn.classList.remove('hidden');
+                    if (bioHint) bioHint.classList.add('hidden');
+                } else {
+                    bioBtn.classList.add('hidden');
+                    if (bioHint) bioHint.classList.remove('hidden');
+                }
             }
 
             if (params.get('pin_fallback') === '1') {

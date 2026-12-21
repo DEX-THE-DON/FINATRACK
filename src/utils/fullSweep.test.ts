@@ -141,6 +141,8 @@ async function runTests() {
     assert.ok(hubHtml.includes('id="global-search-modal"'), `Global Search modal missing on ${hubPath}`);
     assert.ok(hubHtml.includes('id="global-search-input"'), `Global Search input missing on ${hubPath}`);
     assert.ok(hubHtml.includes('#accounts-card'), `Accounts quick-jump missing in search index on ${hubPath}`);
+    assert.ok(hubHtml.includes('#open-pin-modal'), `PIN & Fingerprint quick-jump missing in search index on ${hubPath}`);
+    assert.ok(hubHtml.includes('overflow-x-auto sm:overflow-visible'), `Mobile scrollable header missing on ${hubPath}`);
   }
   assert.ok(homeHtml.includes('<span>🏦 Accounts</span>'), 'Finance Hub quick bar missing 1-tap Accounts jump button');
   console.log('✅ Global Search (🔍 Ctrl+K) & 1-tap Accounts quick-jump verified across all 4 hubs');

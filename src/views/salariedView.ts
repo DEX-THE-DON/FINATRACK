@@ -167,7 +167,7 @@ export function renderSalariedDashboard(data: {
             </a>
 
             <!-- Profile Mode Switcher Pill & Navigation Links -->
-            <div class="flex items-center gap-1.5 sm:gap-2.5">
+            <div class="flex items-center gap-1.5 sm:gap-2.5 overflow-x-auto sm:overflow-visible no-scrollbar min-w-0 flex-1 justify-end py-1">
                 ${renderGlobalSearchButton()}
 
                 <!-- Profile Switcher Button -->

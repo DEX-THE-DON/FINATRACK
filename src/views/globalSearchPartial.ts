@@ -21,6 +21,7 @@ export interface GlobalSearchModalOptions {
 const STATIC_SEARCH_ITEMS: GlobalSearchItem[] = [
   // Top-priority Accounts & Finance Hub sections
   { title: 'Accounts & Wallets', subtitle: 'Balances, M-Pesa, Bank, Cash, Transfers & SMS Reconcile', icon: '🏦', hub: '/', hash: '#accounts-card', keywords: 'accounts wallets balance mpesa bank cash transfer add account reconcile', category: 'Finance' },
+  { title: 'PIN & Fingerprint Lock', subtitle: 'Set 4-digit Quick PIN or enable 1-touch Fingerprint / Face unlock', icon: '🔐', hub: '/', hash: '#open-pin-modal', keywords: 'pin fingerprint biometric face unlock lock security password webauthn', category: 'Security' },
   { title: 'Loans & Debts Tracker', subtitle: 'Borrowed loans, lent money, due dates & repayments', icon: '💳', hub: '/', hash: '#debts-card', keywords: 'loans debts borrow fuliza hustler tala repay lend owed danger zone', category: 'Finance' },
   { title: 'Monthly Recurring Bills', subtitle: 'Rent, KPLC, WiFi, standing orders & .ics alarms', icon: '🔁', hub: '/', hash: '#recurring-bills-card', keywords: 'bills rent kplc wifi internet water standing orders recurring alarms ics', category: 'Finance' },
   { title: 'M-Pesa & Bank SMS Parser', subtitle: 'Batch paste SMS, camera scan & duplicate protection', icon: '📲', hub: '/', hash: '#mpesa-card', keywords: 'mpesa m-pesa sms parser paste bank equity kcb coop import', category: 'Finance' },
@@ -196,6 +197,12 @@ export function renderGlobalSearchModal(opts: GlobalSearchModalOptions): string 
 
             function jumpToSearchTarget(hub, hash) {
                 closeGlobalSearch();
+                if (hash === '#open-pin-modal') {
+                    if (typeof window.openAppPinModal === 'function') { window.openAppPinModal(); return; }
+                    if (typeof window.openRiderPinModal === 'function') { window.openRiderPinModal(); return; }
+                    window.location.href = '/#open-pin-modal';
+                    return;
+                }
                 if (hub === CURRENT_HUB) {
                     if (!highlightAndScroll(hash)) {
                         window.location.hash = hash;

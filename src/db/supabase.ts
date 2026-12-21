@@ -288,11 +288,6 @@ export function getSupabaseClient(env?: AppEnv, authHeader?: string): SupabaseCl
     return createMockClient() as any;
   }
 
-  // Circuit breaker: if Supabase was marked offline/unreachable recently (within 5 minutes), fallback immediately
-  if (!isSupabaseHealthy && (Date.now() - lastHealthCheck < 300000)) {
-    return createMockClient() as any;
-  }
-
   // Strip trailing /rest/v1 or trailing slash so createClient gets the proper base URL
   url = url.replace(/\/rest\/v1\/?$/, '').replace(/\/+$/, '');
 
@@ -304,18 +299,13 @@ export function getSupabaseClient(env?: AppEnv, authHeader?: string): SupabaseCl
     global: {
       headers: authHeader ? { Authorization: authHeader } : {},
       fetch: (input: any, init: any) => {
-        // Enforce a strict 2000ms timeout so unreachable remote URLs never hang edge/mobile requests
+        // 8s timeout so mobile/edge Supabase Auth token refreshes never abort prematurely
         const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
         const timer = controller ? setTimeout(() => {
-          markSupabaseUnhealthy();
           controller.abort();
-        }, 2000) : null;
+        }, 8000) : null;
         const fetchOpts = controller && init ? { ...init, signal: controller.signal } : init;
         return fetch(input, fetchOpts)
-          .catch((err: any) => {
-            markSupabaseUnhealthy();
-            throw err;
-          })
           .finally(() => {
             if (timer) clearTimeout(timer);
           });
@@ -354,10 +344,10 @@ export async function getRequestContext(c: any) {
   let username = '';
   let email = '';
   let isLoggedIn = false;
+  let verified = false;
+  let refreshedRefreshToken = '';
 
   if (token) {
-    let verified = false;
-
     // 1. Remote Supabase JWT verification (only when not a mock token and not mock client)
     if (!isMockToken && !isMockClient) {
       try {
@@ -374,39 +364,7 @@ export async function getRequestContext(c: any) {
       }
     }
 
-    // 2. Proactively refresh expired real Supabase session via refresh token
-    let refreshToken = cookies['sb-refresh-token'] || cookies['finatrack_pin_refresh_token'] || '';
-    try {
-      if (refreshToken) refreshToken = decodeURIComponent(refreshToken);
-    } catch {}
-    if (!verified && refreshToken && !isMockClient) {
-      try {
-        const rawClient = getSupabaseClient(env);
-        if (!(rawClient as any).__isMock) {
-          const { data: refData, error: refError } = await rawClient.auth.refreshSession({ refresh_token: refreshToken });
-          if (!refError && refData?.session && refData?.user) {
-            user = refData.user;
-            isLoggedIn = true;
-            email = user.email || '';
-            username = user.user_metadata?.full_name || email.split('@')[0] || 'Member';
-            verified = true;
-            token = refData.session.access_token;
-            supabase = getSupabaseClient(env, `Bearer ${token}`);
-            try {
-              setCookie(c, 'sb-access-token', token, buildCookieOptions(c, { maxAge: refData.session.expires_in || 3600 }));
-              if (refData.session.refresh_token) {
-                setCookie(c, 'sb-refresh-token', refData.session.refresh_token, buildCookieOptions(c, { maxAge: 60 * 60 * 24 * 30 }));
-                if (cookies['finatrack_quick_pin_hash'] || cookies['finatrack_biometric_cred']) {
-                  setCookie(c, 'finatrack_pin_refresh_token', refData.session.refresh_token, buildCookieOptions(c, { maxAge: 60 * 60 * 24 * 30 }));
-                }
-              }
-            } catch {}
-          }
-        }
-      } catch {}
-    }
-
-    // 3. Mock client verification: ONLY allowed when Supabase client is mock AND token has a valid HMAC signature
+    // 2. Mock client verification: ONLY allowed when Supabase client is mock AND token has a valid HMAC signature
     if (!verified && isMockClient && isMockToken) {
       let sigCookie = cookies['finatrack_session_sig'] || '';
       try {
@@ -418,11 +376,50 @@ export async function getRequestContext(c: any) {
         if (mockData?.user) {
           user = mockData.user;
           isLoggedIn = true;
-          email = user.email || '';
-          username = user.user_metadata?.full_name || email.split('@')[0] || 'Member';
+          email = mockData.user.email || '';
+          username = mockData.user.user_metadata?.full_name || email.split('@')[0] || 'Member';
           verified = true;
         }
       }
+    }
+  }
+
+  // 3. Proactively refresh expired/absent real Supabase session via refresh token (even when sb-access-token cookie expired!)
+  if (!verified && !isMockClient) {
+    const decodeSafe = (raw?: string) => {
+      if (!raw) return '';
+      try { return decodeURIComponent(raw); } catch { return raw; }
+    };
+    const refreshCandidates = Array.from(
+      new Set([decodeSafe(cookies['sb-refresh-token']), decodeSafe(cookies['finatrack_pin_refresh_token'])].filter(Boolean))
+    );
+    for (const refreshToken of refreshCandidates) {
+      try {
+        const rawClient = getSupabaseClient(env);
+        if ((rawClient as any).__isMock) break;
+        const { data: refData, error: refError } = await rawClient.auth.refreshSession({ refresh_token: refreshToken });
+        if (!refError && refData?.session && refData?.user) {
+          user = refData.user;
+          isLoggedIn = true;
+          email = user.email || '';
+          username = user.user_metadata?.full_name || email.split('@')[0] || 'Member';
+          verified = true;
+          token = refData.session.access_token;
+          supabase = getSupabaseClient(env, `Bearer ${token}`);
+          const maxAgeAccess = Math.min(refData.session.expires_in || 3600, 86400);
+          try {
+            setCookie(c, 'sb-access-token', token, buildCookieOptions(c, { maxAge: maxAgeAccess }));
+            setCookie(c, 'finatrack_user', username, buildCookieOptions(c, { maxAge: maxAgeAccess }));
+            setCookie(c, 'finatrack_email', email, buildCookieOptions(c, { maxAge: maxAgeAccess }));
+            if (refData.session.refresh_token) {
+              refreshedRefreshToken = refData.session.refresh_token;
+              setCookie(c, 'sb-refresh-token', refreshedRefreshToken, buildCookieOptions(c, { maxAge: 60 * 60 * 24 * 30 }));
+              setCookie(c, 'finatrack_pin_refresh_token', refreshedRefreshToken, buildCookieOptions(c, { maxAge: 60 * 60 * 24 * 30 }));
+            }
+          } catch {}
+          break;
+        }
+      } catch {}
     }
   }
 
@@ -438,5 +435,6 @@ export async function getRequestContext(c: any) {
     username: isLoggedIn ? (username || 'Member') : 'Guest',
     email: isLoggedIn ? email : '',
     token: isLoggedIn ? token : '',
+    refreshedRefreshToken,
   };
 }

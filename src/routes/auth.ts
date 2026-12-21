@@ -223,9 +223,12 @@ async function restoreQuickUnlockSession(
   try {
     const liveCtx = await getRequestContext(c);
     if (liveCtx.isLoggedIn) {
-      const currentRefresh = getCookie(c, 'sb-refresh-token') || '';
-      if (currentRefresh) {
-        setCookie(c, 'finatrack_pin_refresh_token', currentRefresh, buildCookieOptions(c, { maxAge: 60 * 60 * 24 * 30 }));
+      // Never overwrite a freshly rotated refresh token with a stale request cookie
+      if (!liveCtx.refreshedRefreshToken && !getCookie(c, 'finatrack_pin_refresh_token')) {
+        const currentRefresh = getCookie(c, 'sb-refresh-token') || '';
+        if (currentRefresh) {
+          setCookie(c, 'finatrack_pin_refresh_token', currentRefresh, buildCookieOptions(c, { maxAge: 60 * 60 * 24 * 30 }));
+        }
       }
       return { restored: true, username: liveCtx.username || 'Member' };
     }
@@ -236,10 +239,12 @@ async function restoreQuickUnlockSession(
 
   // 2. Real Supabase: try freshest refresh token first, then stored quick-unlock refresh token
   if (!isMock) {
+    const decodeSafe = (raw?: string) => {
+      if (!raw) return '';
+      try { return decodeURIComponent(raw); } catch { return raw; }
+    };
     const candidates = Array.from(
-      new Set(
-        [getCookie(c, 'sb-refresh-token') || '', getCookie(c, 'finatrack_pin_refresh_token') || ''].filter(Boolean)
-      )
+      new Set([decodeSafe(getCookie(c, 'sb-refresh-token')), decodeSafe(getCookie(c, 'finatrack_pin_refresh_token'))].filter(Boolean))
     );
     for (const refreshToken of candidates) {
       try {
@@ -257,6 +262,9 @@ async function restoreQuickUnlockSession(
           setCookie(c, 'finatrack_user', restoredUser, buildCookieOptions(c, { maxAge: maxAgeAccess }));
           setCookie(c, 'finatrack_email', restoredEmail, buildCookieOptions(c, { maxAge: maxAgeAccess }));
           return { restored: true, username: restoredUser };
+        }
+        if (refError) {
+          console.warn('Quick unlock refresh notice:', refError.message);
         }
       } catch {}
     }

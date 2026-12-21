@@ -3014,8 +3014,8 @@ export function renderFinanceDashboard(data: any): string {
                 </div>
             </a>
             
-            <div class="flex items-center gap-1.5 sm:gap-2.5">
-                <button onclick="triggerAppInstall()" class="pwa-install-trigger px-2.5 sm:px-3 py-1.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white rounded-xl text-xs font-extrabold shadow-xs transition flex items-center gap-1 hidden">
+            <div class="flex items-center gap-1.5 sm:gap-2.5 overflow-x-auto sm:overflow-visible no-scrollbar min-w-0 flex-1 justify-start sm:justify-end py-1">
+                <button onclick="triggerAppInstall()" class="pwa-install-trigger shrink-0 px-2.5 sm:px-3 py-1.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white rounded-xl text-xs font-extrabold shadow-xs transition flex items-center gap-1 hidden">
                     <span>📲</span>
                     <span class="hidden sm:inline">Install App</span>
                 </button>
@@ -3023,7 +3023,7 @@ export function renderFinanceDashboard(data: any): string {
                 ${renderGlobalSearchButton()}
 
                 <!-- Profile Switcher Button -->
-                <button type="button" onclick="openProfileModal()" class="px-2.5 sm:px-3 py-1.5 ${activeProfileBadge} rounded-xl text-xs font-black transition active:scale-95 flex items-center gap-1 shadow-2xs border">
+                <button type="button" onclick="openProfileModal()" class="shrink-0 px-2.5 sm:px-3 py-1.5 ${activeProfileBadge} rounded-xl text-xs font-black transition active:scale-95 flex items-center gap-1 shadow-2xs border">
                     <span>${activeProfileIcon} <span class="hidden md:inline">${activeProfileLabel}</span></span>
                     <span class="text-[10px] opacity-70">▾</span>
                 </button>
@@ -3040,13 +3040,13 @@ export function renderFinanceDashboard(data: any): string {
                     </a>
                 </div>
 
-                <select id="currency-selector" onchange="setCurrency(this.value)" class="text-xs bg-gray-100 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl px-2 sm:px-2.5 py-1.5 font-bold text-gray-700 dark:text-gray-200 cursor-pointer">
+                <select id="currency-selector" onchange="setCurrency(this.value)" class="shrink-0 text-xs bg-gray-100 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl px-2 sm:px-2.5 py-1.5 font-bold text-gray-700 dark:text-gray-200 cursor-pointer">
                     <option value="Ksh" ${current_currency === 'Ksh' ? 'selected' : ''}>KSH</option>
                     <option value="USD" ${current_currency === 'USD' ? 'selected' : ''}>USD</option>
                 </select>
 
                 ${is_logged_in ? `
-                <div class="flex items-center space-x-1.5 bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800/80 px-2.5 py-1.5 rounded-xl shadow-xs">
+                <div class="shrink-0 flex items-center space-x-1.5 bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800/80 px-2.5 py-1.5 rounded-xl shadow-xs">
                     <span class="text-xs">👤</span>
                     <span class="text-xs font-bold text-emerald-800 dark:text-emerald-300 max-w-[90px] truncate hidden sm:inline">${escapeHtml(username)}</span>
                     <form action="/auth/logout" method="POST" class="inline m-0 p-0">
@@ -3055,7 +3055,7 @@ export function renderFinanceDashboard(data: any): string {
                     </form>
                 </div>
                 ` : `
-                <a href="/login" class="px-2.5 sm:px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold transition flex items-center gap-1 shadow-xs">
+                <a href="/login" class="shrink-0 px-2.5 sm:px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold transition flex items-center gap-1 shadow-xs">
                     <span>🔑</span>
                     <span class="hidden sm:inline">Sign In</span>
                 </a>
@@ -3065,7 +3065,7 @@ export function renderFinanceDashboard(data: any): string {
                   const urgentNotifs = (notifications || []).filter((n: any) => n.urgency === 'OVERDUE' || n.urgency === 'CRITICAL' || n.urgency === 'WARNING');
                   const badgeCount = urgentNotifs.length;
                   return `
-                <div class="relative" id="smart-notif-wrapper">
+                <div class="relative shrink-0" id="smart-notif-wrapper">
                     <button type="button" onclick="toggleSmartNotifDropdown()" class="relative px-2 sm:px-2.5 py-1.5 rounded-xl ${badgeCount > 0 ? 'bg-amber-50 dark:bg-amber-950/70 border border-amber-300 dark:border-amber-700 text-amber-700 dark:text-amber-300' : 'bg-gray-100 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-300'} text-xs font-extrabold hover:bg-amber-100 dark:hover:bg-amber-900/60 transition flex items-center gap-1 shadow-2xs" title="Smart Notifications: Daily Logger, Upcoming Loans & Bills">
                         <span>🔔</span>
                         ${badgeCount > 0 ? `<span class="px-1.5 py-0.2 bg-rose-600 text-white text-[10px] font-black rounded-full leading-tight">${badgeCount}</span>` : ''}
@@ -3124,16 +3124,16 @@ export function renderFinanceDashboard(data: any): string {
                 </div>`;
                 })()}
 
-                <button type="button" onclick="openAppPinModal()" class="px-2 sm:px-2.5 py-1.5 rounded-xl bg-indigo-50 dark:bg-indigo-950/70 border border-indigo-300 dark:border-indigo-700 text-indigo-700 dark:text-indigo-300 text-xs font-extrabold hover:bg-indigo-100 dark:hover:bg-indigo-900 transition flex items-center gap-1 shadow-2xs" title="4-Digit Quick PIN (Fast App Unlock & Screen Lock)">
-                    <span>🔢</span>
-                    <span class="hidden md:inline">${has_quick_pin ? 'PIN Lock' : 'Set PIN'}</span>
+                <button type="button" onclick="openAppPinModal()" class="shrink-0 px-2 sm:px-2.5 py-1.5 rounded-xl bg-indigo-50 dark:bg-indigo-950/70 border border-indigo-300 dark:border-indigo-700 text-indigo-700 dark:text-indigo-300 text-xs font-extrabold hover:bg-indigo-100 dark:hover:bg-indigo-900 transition flex items-center gap-1 shadow-2xs" title="PIN &amp; Fingerprint Lock">
+                    <span>🔐</span>
+                    <span class="hidden md:inline">${has_quick_pin || has_biometric ? 'PIN / Bio' : 'Set PIN'}</span>
                 </button>
 
-                <button onclick="togglePrivacyBlur()" class="privacy-toggle-btn p-1.5 sm:p-2 rounded-xl bg-gray-100 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-300 text-sm hover:bg-gray-200 dark:hover:bg-gray-700 transition" title="Hide or Show Balances">
+                <button onclick="togglePrivacyBlur()" class="shrink-0 privacy-toggle-btn p-1.5 sm:p-2 rounded-xl bg-gray-100 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-300 text-sm hover:bg-gray-200 dark:hover:bg-gray-700 transition" title="Hide or Show Balances">
                     👁️
                 </button>
 
-                <button onclick="toggleDarkMode()" class="dark-mode-toggle-btn p-1.5 sm:p-2 rounded-xl bg-gray-100 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-300 text-sm hover:bg-gray-200 dark:hover:bg-gray-700 transition" title="Toggle Dark/Light Mode">
+                <button onclick="toggleDarkMode()" class="shrink-0 dark-mode-toggle-btn p-1.5 sm:p-2 rounded-xl bg-gray-100 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-300 text-sm hover:bg-gray-200 dark:hover:bg-gray-700 transition" title="Toggle Dark/Light Mode">
                     🌙
                 </button>
             </div>
@@ -3530,6 +3530,9 @@ export function renderFinanceDashboard(data: any): string {
             </button>
             <button onclick="document.getElementById('accounts-card')?.scrollIntoView({behavior: 'smooth'})" class="flex items-center space-x-1.5 px-3.5 py-2 bg-cyan-600 hover:bg-cyan-500 active:scale-95 text-white text-xs font-bold rounded-xl shadow-xs shrink-0 transition">
                 <span>🏦 Accounts</span>
+            </button>
+            <button type="button" id="quick-pin-bio-btn" onclick="openAppPinModal()" class="flex items-center space-x-1.5 px-3.5 py-2 bg-indigo-600 hover:bg-indigo-500 active:scale-95 text-white text-xs font-bold rounded-xl shadow-xs shrink-0 transition">
+                <span>🔐 PIN &amp; Fingerprint</span>
             </button>
             <button onclick="document.getElementById('goals-card')?.scrollIntoView({behavior: 'smooth'})" class="flex items-center space-x-1.5 px-3.5 py-2 bg-purple-600 active:scale-95 text-white text-xs font-bold rounded-xl shadow-xs shrink-0 transition">
                 <span>🏖️ Goals / Malindi</span>
@@ -7222,14 +7225,14 @@ export function renderFinanceDashboard(data: any): string {
                 <div class="inline-flex items-center justify-center w-12 h-12 rounded-2xl bg-indigo-500/15 border border-indigo-500/30 text-2xl mb-2">
                     🔢
                 </div>
-                <h3 id="app-pin-title" class="text-lg font-extrabold text-white">4-Digit Quick PIN</h3>
-                <p id="app-pin-subtitle" class="text-xs text-slate-400">Fast 2-second unlock for all of Finatrack without typing long passwords.</p>
+                <h3 id="app-pin-title" class="text-lg font-extrabold text-white">🔐 PIN &amp; Fingerprint Lock</h3>
+                <p id="app-pin-subtitle" class="text-xs text-slate-400">Fast 1-touch Fingerprint or 4-digit PIN unlock across Finatrack.</p>
             </div>
 
-            <!-- Mode Switcher: Lock Keypad vs Set/Change PIN -->
+            <!-- Mode Switcher: Lock Keypad vs Set/Change PIN & Fingerprint -->
             <div class="grid grid-cols-2 gap-1.5 p-1 bg-slate-950 rounded-xl border border-slate-800 text-xs font-bold mb-4">
-                <button type="button" id="tab-app-pin-keypad" onclick="switchAppPinTab('keypad')" class="py-1.5 rounded-lg bg-indigo-600 text-white transition">🔒 Quick Screen Lock</button>
-                <button type="button" id="tab-app-pin-setup" onclick="switchAppPinTab('setup')" class="py-1.5 rounded-lg text-slate-400 hover:text-white transition">⚙️ Set / Confirm PIN</button>
+                <button type="button" id="tab-app-pin-keypad" onclick="switchAppPinTab('keypad')" class="py-1.5 rounded-lg bg-indigo-600 text-white transition">🔒 Quick Unlock</button>
+                <button type="button" id="tab-app-pin-setup" onclick="switchAppPinTab('setup')" class="py-1.5 rounded-lg text-slate-400 hover:text-white transition">⚙️ PIN &amp; Fingerprint</button>
             </div>
 
             <!-- Panel A: Big Numeric Keypad Screen Lock -->
@@ -7237,6 +7240,10 @@ export function renderFinanceDashboard(data: any): string {
                 <button type="button" id="app-biometric-unlock-btn" onclick="triggerAppBiometricUnlock()" class="${has_biometric ? '' : 'hidden'} w-full py-2.5 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-slate-950 font-black text-xs shadow-lg transition active:scale-95 flex items-center justify-center gap-2">
                     <span class="text-base">👆</span> Unlock with Fingerprint
                 </button>
+                ${!has_biometric ? `
+                <button type="button" onclick="switchAppPinTab('setup')" class="w-full py-2 rounded-xl bg-emerald-950/60 hover:bg-emerald-900/70 border border-emerald-500/40 text-emerald-300 text-[11px] font-extrabold transition">
+                    👆 Set up 1-Touch Fingerprint Unlock →
+                </button>` : ''}
                 <div class="flex items-center justify-center gap-4 my-3" id="app-pin-dots">
                     <div class="a-pin-dot w-4 h-4 rounded-full border-2 border-indigo-400/60 bg-slate-950 transition-all"></div>
                     <div class="a-pin-dot w-4 h-4 rounded-full border-2 border-indigo-400/60 bg-slate-950 transition-all"></div>
@@ -7678,8 +7685,12 @@ export function renderFinanceDashboard(data: any): string {
         document.addEventListener('DOMContentLoaded', () => {
             renderHomeOfflineBanner();
             if (navigator.onLine) flushHomeOfflineQueue();
-            // Handle Android Share Target ?shared_text= into Smart Entry input (XSS-safe .value only)
+            // Handle ?shared_text= and #open-pin-modal
             try {
+                if (window.location.hash === '#open-pin-modal' && typeof openAppPinModal === 'function') {
+                    openAppPinModal();
+                    window.history.replaceState({}, '', window.location.pathname + window.location.search);
+                }
                 const qs = new URLSearchParams(window.location.search);
                 const sharedText = qs.get('shared_text');
                 if (sharedText) {

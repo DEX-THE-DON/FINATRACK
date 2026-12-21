@@ -268,10 +268,15 @@ async function runTests() {
   // 5. Rendered HTML checks for Fingerprint buttons & PIN UI
   const loginHtml = await (await app.fetch(new Request('http://localhost/login'))).text();
   assert.ok(loginHtml.includes('id="biometric-login-btn"') && loginHtml.includes('triggerBiometricLogin'), '/login missing biometric UI');
+  assert.ok(loginHtml.includes('id="biometric-setup-hint"'), '/login must show clear Fingerprint setup hint when unregistered');
   const homeHtml = await (await app.fetch(new Request('http://localhost/'))).text();
   assert.ok(homeHtml.includes('id="app-biometric-setup-box"') && homeHtml.includes('registerAppBiometric'), '/ missing biometric setup UI');
+  assert.ok(homeHtml.includes('id="quick-pin-bio-btn"') && homeHtml.includes('PIN &amp; Fingerprint'), '/ missing direct PIN & Fingerprint button');
+  assert.ok(homeHtml.includes('overflow-x-auto sm:overflow-visible'), '/ header must scroll horizontally on narrow phones');
   const riderHtml = await (await app.fetch(new Request('http://localhost/rider'))).text();
   assert.ok(riderHtml.includes('id="rider-biometric-setup-box"') && riderHtml.includes('registerRiderBiometric'), '/rider missing biometric setup UI');
+  assert.ok(riderHtml.includes('id="rider-quick-pin-bio-btn"'), '/rider missing direct PIN & Fingerprint button');
+  assert.ok(riderHtml.includes('overflow-x-auto sm:overflow-visible'), '/rider header must scroll horizontally on narrow phones');
   console.log('✅ 4. Rendered HTML checks on /login, / and /rider passed');
 
   console.log('🎉 ALL QUICK PIN FIX & WEBAUTHN FINGERPRINT TESTS PASSED 100%!');

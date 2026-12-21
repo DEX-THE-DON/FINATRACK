@@ -3359,14 +3359,14 @@ export function renderRiderDashboard(data: any): string {
                 </div>
             </a>
             
-            <div class="flex items-center gap-1.5 sm:gap-2.5">
-                <button onclick="triggerAppInstall()" class="pwa-install-trigger px-2.5 sm:px-3 py-1.5 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white rounded-xl text-xs font-extrabold shadow-xs transition flex items-center gap-1 hidden">
+            <div class="flex items-center gap-1.5 sm:gap-2.5 overflow-x-auto sm:overflow-visible no-scrollbar min-w-0 flex-1 justify-start sm:justify-end py-1">
+                <button onclick="triggerAppInstall()" class="pwa-install-trigger shrink-0 px-2.5 sm:px-3 py-1.5 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white rounded-xl text-xs font-extrabold shadow-xs transition flex items-center gap-1 hidden">
                     <span>📲</span>
                     <span class="hidden sm:inline">Install App</span>
                 </button>
 
                 <!-- Profile Switcher Button -->
-                <button type="button" onclick="openProfileModal()" class="px-2.5 sm:px-3 py-1.5 ${activeProfileBadge} rounded-xl text-xs font-black transition active:scale-95 flex items-center gap-1 shadow-2xs border">
+                <button type="button" onclick="openProfileModal()" class="shrink-0 px-2.5 sm:px-3 py-1.5 ${activeProfileBadge} rounded-xl text-xs font-black transition active:scale-95 flex items-center gap-1 shadow-2xs border">
                     <span>${activeProfileIcon} <span class="hidden md:inline">${activeProfileLabel}</span></span>
                     <span class="text-[10px] opacity-70">▾</span>
                 </button>
@@ -3387,13 +3387,13 @@ export function renderRiderDashboard(data: any): string {
                     <span>⚡ Finance</span>
                 </a>
 
-                <select id="currency-selector" onchange="setCurrency(this.value)" class="text-xs bg-gray-100 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl px-2 sm:px-2.5 py-1.5 font-bold text-gray-700 dark:text-gray-200 cursor-pointer">
+                <select id="currency-selector" onchange="setCurrency(this.value)" class="shrink-0 text-xs bg-gray-100 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl px-2 sm:px-2.5 py-1.5 font-bold text-gray-700 dark:text-gray-200 cursor-pointer">
                     <option value="Ksh" ${current_currency === 'Ksh' ? 'selected' : ''}>KSH</option>
                     <option value="USD" ${current_currency === 'USD' ? 'selected' : ''}>USD</option>
                 </select>
 
                 ${is_logged_in ? `
-                <div class="flex items-center space-x-1.5 bg-blue-50 dark:bg-blue-950/60 border border-blue-200 dark:border-blue-800/80 px-2.5 py-1.5 rounded-xl shadow-xs">
+                <div class="shrink-0 flex items-center space-x-1.5 bg-blue-50 dark:bg-blue-950/60 border border-blue-200 dark:border-blue-800/80 px-2.5 py-1.5 rounded-xl shadow-xs">
                     <span class="text-xs">👤</span>
                     <span class="text-xs font-bold text-blue-800 dark:text-blue-300 max-w-[90px] truncate hidden sm:inline">${escapeHtml(username)}</span>
                     <form action="/auth/logout" method="POST" class="inline m-0 p-0">
@@ -3402,7 +3402,7 @@ export function renderRiderDashboard(data: any): string {
                     </form>
                 </div>
                 ` : `
-                <a href="/login" class="px-2.5 sm:px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white rounded-xl text-xs font-bold transition flex items-center gap-1 shadow-xs">
+                <a href="/login" class="shrink-0 px-2.5 sm:px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white rounded-xl text-xs font-bold transition flex items-center gap-1 shadow-xs">
                     <span>🔑</span>
                     <span class="hidden sm:inline">Sign In</span>
                 </a>
@@ -3412,7 +3412,7 @@ export function renderRiderDashboard(data: any): string {
                   const urgentNotifs = (notifications || []).filter((n: any) => n.urgency === 'OVERDUE' || n.urgency === 'CRITICAL' || n.urgency === 'WARNING');
                   const badgeCount = urgentNotifs.length;
                   return `
-                <div class="relative" id="rider-notif-wrapper">
+                <div class="relative shrink-0" id="rider-notif-wrapper">
                     <button type="button" onclick="toggleRiderNotifDropdown()" class="relative px-2 sm:px-2.5 py-1.5 rounded-xl ${badgeCount > 0 ? 'bg-amber-50 dark:bg-amber-950/70 border border-amber-300 dark:border-amber-700 text-amber-700 dark:text-amber-300' : 'bg-gray-100 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-300'} text-xs font-extrabold hover:bg-amber-100 dark:hover:bg-amber-900/60 transition flex items-center gap-1 shadow-2xs" title="Rider Notifications: Daily Logger, Upcoming Loans, Service & Permits">
                         <span>🔔</span>
                         ${badgeCount > 0 ? `<span class="px-1.5 py-0.2 bg-rose-600 text-white text-[10px] font-black rounded-full leading-tight">${badgeCount}</span>` : ''}
@@ -3463,16 +3463,16 @@ export function renderRiderDashboard(data: any): string {
 
                 ${renderGlobalSearchButton()}
 
-                <button type="button" onclick="openRiderPinModal()" class="px-2 sm:px-2.5 py-1.5 rounded-xl bg-indigo-50 dark:bg-indigo-950/70 border border-indigo-300 dark:border-indigo-700 text-indigo-700 dark:text-indigo-300 text-xs font-extrabold hover:bg-indigo-100 dark:hover:bg-indigo-900 transition flex items-center gap-1" title="4-Digit Quick PIN (Roadside Gloves Unlock & Screen Lock)">
-                    <span>🔢</span>
-                    <span class="hidden md:inline">${has_quick_pin ? 'PIN Lock' : 'Set PIN'}</span>
+                <button type="button" onclick="openRiderPinModal()" class="shrink-0 px-2 sm:px-2.5 py-1.5 rounded-xl bg-indigo-50 dark:bg-indigo-950/70 border border-indigo-300 dark:border-indigo-700 text-indigo-700 dark:text-indigo-300 text-xs font-extrabold hover:bg-indigo-100 dark:hover:bg-indigo-900 transition flex items-center gap-1" title="PIN &amp; Fingerprint Lock">
+                    <span>🔐</span>
+                    <span class="hidden md:inline">${has_quick_pin || has_biometric ? 'PIN / Bio' : 'Set PIN'}</span>
                 </button>
 
-                <button onclick="togglePrivacyBlur()" class="privacy-toggle-btn p-1.5 sm:p-2 rounded-xl bg-gray-100 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-300 text-sm hover:bg-gray-200 dark:hover:bg-gray-700 transition" title="Hide or Show Balances">
+                <button onclick="togglePrivacyBlur()" class="shrink-0 privacy-toggle-btn p-1.5 sm:p-2 rounded-xl bg-gray-100 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-300 text-sm hover:bg-gray-200 dark:hover:bg-gray-700 transition" title="Hide or Show Balances">
                     👁️
                 </button>
 
-                <button onclick="toggleDarkMode()" class="dark-mode-toggle-btn p-1.5 sm:p-2 rounded-xl bg-gray-100 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-300 text-sm hover:bg-gray-200 dark:hover:bg-gray-700 transition" title="Toggle Dark/Light Mode">
+                <button onclick="toggleDarkMode()" class="shrink-0 dark-mode-toggle-btn p-1.5 sm:p-2 rounded-xl bg-gray-100 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-300 text-sm hover:bg-gray-200 dark:hover:bg-gray-700 transition" title="Toggle Dark/Light Mode">
                     🌙
                 </button>
             </div>
@@ -3495,6 +3495,9 @@ export function renderRiderDashboard(data: any): string {
                 </div>
             </div>
             <div class="flex flex-wrap items-center gap-2 text-xs w-full sm:w-auto">
+                <button type="button" id="rider-quick-pin-bio-btn" onclick="openRiderPinModal()" class="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl font-extrabold transition flex items-center gap-1.5 shadow-xs active:scale-95">
+                    <span>🔐 PIN &amp; Fingerprint</span>
+                </button>
                 <a href="/finance/statement" class="px-3 py-1.5 bg-indigo-50 dark:bg-indigo-950/60 hover:bg-indigo-100 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 rounded-xl font-bold transition flex items-center gap-1.5 shadow-2xs active:scale-95">
                     <span>📄 SACCO Statement</span>
                 </a>
@@ -7161,6 +7164,10 @@ export function renderRiderDashboard(data: any): string {
                 <button type="button" id="rider-biometric-unlock-btn" onclick="triggerRiderBiometricUnlock()" class="${has_biometric ? '' : 'hidden'} w-full py-2.5 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-slate-950 font-black text-xs shadow-lg transition active:scale-95 flex items-center justify-center gap-2">
                     <span class="text-base">👆</span> Unlock with Fingerprint
                 </button>
+                ${!has_biometric ? `
+                <button type="button" onclick="switchRiderPinTab('setup')" class="w-full py-2 rounded-xl bg-emerald-950/60 hover:bg-emerald-900/70 border border-emerald-500/40 text-emerald-300 text-[11px] font-extrabold transition">
+                    👆 Set up 1-Touch Fingerprint Unlock →
+                </button>` : ''}
 
                 <div class="grid grid-cols-3 gap-2.5 select-none">
                     <button type="button" onclick="pressRiderPin('1')" class="py-3.5 rounded-2xl bg-slate-800 hover:bg-slate-700 active:bg-indigo-600 text-white text-xl font-black border border-slate-700 shadow">1</button>
