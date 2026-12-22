@@ -9,7 +9,7 @@ import {
   allocateWaterfallSplit
 } from '../utils/math';
 import { Decimal } from 'decimal.js';
-import { getPaystackConfig, isUserPaywalled, verifyPaystackPayment } from '../utils/paystack';
+import { getPaystackConfig, isPaystackServerConfigured, isUserPaywalled, verifyPaystackPayment } from '../utils/paystack';
 import { HoldingPotConfig, normalizeHoldingPotConfig, computeSmartHoldingPot } from '../utils/smartEngine';
 import { computeDailyQuest, CarryoverMode, DailyTargetMode, DEFAULT_FLEX_MAX_KES, DEFAULT_FLEX_MIN_KES, DEFAULT_FLEX_STEP_KES, getMondayIso } from '../utils/dailyQuest';
 import { loadUserPreferences, saveUserPreferences } from '../utils/userPrefs';
@@ -1286,9 +1286,18 @@ riderRoutes.post('/rider/logs', async (c) => {
   const userIdentifier = email || (isLoggedIn ? username : '') || '';
   const isPaywalled = isUserPaywalled(userIdentifier, paystackCfg);
   let paystackToastPrefix = '';
+  let paystackRedeemed = false;
 
   if (isPaywalled) {
     const paystackRef = sanitizeText(body['paystack_reference'] || c.req.query('paystack_reference'), 120);
+    const refQuerySuffix = paystackRef ? `&paystack_ref=${encodeURIComponent(paystackRef)}` : '';
+
+    if (!isPaystackServerConfigured(paystackCfg)) {
+      return c.redirect(
+        `/rider?toast=${encodeURIComponent('⚠️ Paystack Shift Gate Paused: PAYSTACK_SECRET_KEY is not configured on the server yet. Add it in Cloudflare Pages → Settings → Variables and Secrets (Production), then re-submit using your already-paid reference (no need to pay again).')}&paystack_gate=1${refQuerySuffix}`,
+        303
+      );
+    }
 
     if (!paystackRef) {
       return c.redirect(
@@ -1302,11 +1311,12 @@ riderRoutes.post('/rider/logs', async (c) => {
     });
     if (!verifyResult.success || !verifyResult.amountKes || verifyResult.amountKes < paystackCfg.shiftFeeKes) {
       return c.redirect(
-        `/rider?toast=${encodeURIComponent(`⚠️ Paystack Verification Failed: ${verifyResult.message || 'Payment not completed or amount is less than Ksh ' + paystackCfg.shiftFeeKes}`)}&paystack_gate=1`,
+        `/rider?toast=${encodeURIComponent(`⚠️ Paystack Verification Failed: ${verifyResult.message || 'Payment not completed or amount is less than Ksh ' + paystackCfg.shiftFeeKes}`)}&paystack_gate=1${refQuerySuffix}`,
         303
       );
     }
 
+    paystackRedeemed = true;
     paystackToastPrefix = `⚡ Paystack Verified (Ref: ${paystackRef.slice(-7)}, Ksh ${verifyResult.amountKes || paystackCfg.shiftFeeKes}) • `;
   }
 
@@ -1616,7 +1626,8 @@ riderRoutes.post('/rider/logs', async (c) => {
     strictToastMsg = `💪 Let's catch up! Overdue of Ksh ${overdueAmt.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} to recover${syncStatusSuffix}${kmToastMsg}${batchToastSuffix}`;
   }
 
-  return c.redirect(`/rider?toast=${encodeURIComponent(paystackToastPrefix + strictToastMsg)}#shift-briefing-card`, 303);
+  const redeemedParam = paystackRedeemed ? '&paystack_redeemed=1' : '';
+  return c.redirect(`/rider?toast=${encodeURIComponent(paystackToastPrefix + strictToastMsg)}${redeemedParam}#shift-briefing-card`, 303);
 });
 
 riderRoutes.post('/rider/logs/sync/:id', async (c) => {

@@ -42,11 +42,16 @@ export function getPaystackConfig(c?: any): PaystackConfig {
   const env = c?.env || {};
   const procEnv = typeof process !== 'undefined' && process.env ? process.env : ({} as Record<string, string | undefined>);
   return {
-    publicKey: procEnv.PAYSTACK_PUBLIC_KEY || env.PAYSTACK_PUBLIC_KEY || 'pk_live_b022e1dacdacdeebb08984a294e68edf3ed1c4ea',
-    secretKey: procEnv.PAYSTACK_SECRET_KEY || env.PAYSTACK_SECRET_KEY || '',
-    paywallEmail: String(procEnv.PAYSTACK_PAYWALL_EMAIL || env.PAYSTACK_PAYWALL_EMAIL || 'dex@gmail.com').toLowerCase().trim(),
-    shiftFeeKes: Number(procEnv.PAYSTACK_SHIFT_FEE_KES || env.PAYSTACK_SHIFT_FEE_KES || 100),
+    publicKey: String(env.PAYSTACK_PUBLIC_KEY || procEnv.PAYSTACK_PUBLIC_KEY || 'pk_live_b022e1dacdacdeebb08984a294e68edf3ed1c4ea').trim(),
+    secretKey: String(env.PAYSTACK_SECRET_KEY || procEnv.PAYSTACK_SECRET_KEY || '').trim(),
+    paywallEmail: String(env.PAYSTACK_PAYWALL_EMAIL || procEnv.PAYSTACK_PAYWALL_EMAIL || 'dex@gmail.com').toLowerCase().trim(),
+    shiftFeeKes: Number(env.PAYSTACK_SHIFT_FEE_KES || procEnv.PAYSTACK_SHIFT_FEE_KES || 100),
   };
+}
+
+export function isPaystackServerConfigured(config?: PaystackConfig): boolean {
+  const cfg = config || getPaystackConfig();
+  return Boolean(cfg.secretKey && cfg.secretKey.trim().length >= 10 && cfg.publicKey && cfg.publicKey.trim().length >= 10);
 }
 
 export function isUserPaywalled(emailOrUser: string | null | undefined, config?: PaystackConfig): boolean {
@@ -93,8 +98,9 @@ export async function verifyPaystackPayment(
   }
 
   // Fail closed when secret key is missing
-  if (!secretKey) {
-    return { success: false, message: 'Payment verification is not configured on the server' };
+  const cleanSecret = String(secretKey || '').trim();
+  if (!cleanSecret) {
+    return { success: false, message: 'Payment verification is not configured on the server (add PAYSTACK_SECRET_KEY in Cloudflare Pages Secrets)' };
   }
 
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
@@ -104,7 +110,7 @@ export async function verifyPaystackPayment(
     const res = await fetch(`https://api.paystack.co/transaction/verify/${encodeURIComponent(cleanRef)}`, {
       method: 'GET',
       headers: {
-        'Authorization': `Bearer ${secretKey}`,
+        'Authorization': `Bearer ${cleanSecret}`,
         'Content-Type': 'application/json',
       },
       ...(controller ? { signal: controller.signal } : {}),
@@ -113,7 +119,9 @@ export async function verifyPaystackPayment(
     if (!res.ok) {
       return {
         success: false,
-        message: `Paystack verification rejected (HTTP ${res.status})`,
+        message: res.status === 401
+          ? 'Paystack rejected server secret key (HTTP 401 — verify PAYSTACK_SECRET_KEY in Cloudflare Pages)'
+          : `Paystack verification rejected (HTTP ${res.status})`,
       };
     }
 

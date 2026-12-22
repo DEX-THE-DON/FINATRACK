@@ -1,4 +1,4 @@
-import { isUserPaywalled, getPaystackConfig, verifyPaystackPayment, clearUsedPaystackReferences } from './paystack';
+import { isUserPaywalled, getPaystackConfig, isPaystackServerConfigured, verifyPaystackPayment, clearUsedPaystackReferences } from './paystack';
 
 async function runPaystackTests() {
   console.log('🧪 RUNNING PAYSTACK SHIFT GATE ISOLATION TESTS...');
@@ -69,6 +69,25 @@ async function runPaystackTests() {
     throw new Error('FAIL: Empty reference should fail verification');
   }
   console.log('✅ 9. Empty payment reference is correctly rejected');
+
+  // Test 9: isPaystackServerConfigured and c.env priority + whitespace trimming
+  if (isPaystackServerConfigured({ ...config, secretKey: '   ' })) {
+    throw new Error('FAIL: Whitespace-only secretKey must NOT be considered configured');
+  }
+  const envCfg = getPaystackConfig({
+    env: {
+      PAYSTACK_PUBLIC_KEY: '  pk_live_example_123456  \n',
+      PAYSTACK_SECRET_KEY: '  sk_live_example_123456\r\n',
+      PAYSTACK_PAYWALL_EMAIL: '  DEX@GMAIL.COM ',
+    },
+  });
+  if (envCfg.publicKey !== 'pk_live_example_123456' || envCfg.secretKey !== 'sk_live_example_123456' || envCfg.paywallEmail !== 'dex@gmail.com') {
+    throw new Error(`FAIL: getPaystackConfig must prefer c.env and trim values: ${JSON.stringify(envCfg)}`);
+  }
+  if (!isPaystackServerConfigured(envCfg)) {
+    throw new Error('FAIL: Properly configured keys must return true from isPaystackServerConfigured');
+  }
+  console.log('✅ 10. isPaystackServerConfigured & c.env trimming verified');
 
   console.log('🎉 ALL PAYSTACK SHIFT GATE TESTS PASSED 100%!');
 }

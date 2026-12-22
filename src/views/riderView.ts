@@ -55,6 +55,7 @@ export function renderRiderDashboard(data: any): string {
     paystack_public_key = 'pk_live_b022e1dacdacdeebb08984a294e68edf3ed1c4ea',
     paystack_shift_fee_kes = 100,
     is_paystack_paywalled = false,
+    paystack_server_configured = false,
   } = data;
 
   const activeProfileMode = (active_profile === 'TRADER' || active_profile === 'SALARIED') ? active_profile : 'RIDER';
@@ -5582,32 +5583,44 @@ export function renderRiderDashboard(data: any): string {
                     </label>
 
                     ${is_paystack_paywalled ? `
-                    <div id="paystack-shift-gate" class="p-3.5 rounded-2xl bg-indigo-950/60 border-2 border-indigo-500/50 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs shadow-md">
-                        <div class="flex items-center gap-2.5">
-                            <span class="text-2xl p-2 bg-indigo-900/80 rounded-xl border border-indigo-400/40 shrink-0">🔒</span>
-                            <div>
-                                <div class="flex items-center gap-2 flex-wrap">
-                                    <strong class="text-white text-sm">Paystack Shift Gate (Live Mode)</strong>
-                                    <span class="px-2 py-0.5 rounded-full text-[10px] font-black bg-indigo-500/30 text-indigo-200 border border-indigo-400/40">Strictly for ${escapeHtml(email || 'Verified Rider')}</span>
+                    <div id="paystack-shift-gate" class="p-3.5 rounded-2xl ${paystack_server_configured ? 'bg-indigo-950/60 border-indigo-500/50' : 'bg-rose-950/70 border-rose-500/70'} border-2 space-y-3 text-xs shadow-md">
+                        <div class="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+                            <div class="flex items-center gap-2.5">
+                                <span class="text-2xl p-2 ${paystack_server_configured ? 'bg-indigo-900/80 border-indigo-400/40' : 'bg-rose-900/80 border-rose-400/50'} rounded-xl border shrink-0">${paystack_server_configured ? '🔒' : '🚨'}</span>
+                                <div>
+                                    <div class="flex items-center gap-2 flex-wrap">
+                                        <strong class="text-white text-sm">${paystack_server_configured ? 'Paystack Shift Gate (Live Mode)' : 'Checkout Paused — Server Secret Missing'}</strong>
+                                        <span class="px-2 py-0.5 rounded-full text-[10px] font-black bg-indigo-500/30 text-indigo-200 border border-indigo-400/40">Strictly for ${escapeHtml(email || 'Verified Rider')}</span>
+                                    </div>
+                                    <p class="text-[11px] ${paystack_server_configured ? 'text-indigo-300' : 'text-rose-200'} mt-0.5">
+                                        ${paystack_server_configured
+                                          ? `Ksh ${paystack_shift_fee_kes} payment required before saving shift. Live M-Pesa / Card checkout active. Other users continue free.`
+                                          : `Do NOT pay again! Add PAYSTACK_SECRET_KEY in Cloudflare Pages → Settings → Variables and Secrets (Production), then redeem your already-paid reference below.`}
+                                    </p>
                                 </div>
-                                <p class="text-[11px] text-indigo-300 mt-0.5">
-                                    Ksh ${paystack_shift_fee_kes} payment required before saving shift. Live M-Pesa / Card checkout active. Other users continue free.
-                                </p>
+                            </div>
+                            <div class="flex items-center gap-2 shrink-0 w-full sm:w-auto">
+                                <span id="paystack-status-pill" class="px-2.5 py-1 rounded-xl text-[11px] font-extrabold ${paystack_server_configured ? 'bg-amber-500/20 text-amber-300 border-amber-500/40' : 'bg-rose-500/25 text-rose-200 border-rose-400/50'} border flex items-center gap-1">
+                                    <span>${paystack_server_configured ? '⏳' : '⛔'}</span> ${paystack_server_configured ? 'Payment Required' : 'Checkout Paused (No Charge)'}
+                                </span>
+                                ${paystack_server_configured ? `
+                                <button type="button" onclick="initiateShiftPaystackPayment()" class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs shadow-md transition active:scale-95 flex items-center gap-1.5">
+                                    <span>💳</span> Pay Ksh ${paystack_shift_fee_kes}
+                                </button>` : ''}
                             </div>
                         </div>
-                        <div class="flex items-center gap-2 shrink-0 w-full sm:w-auto">
-                            <span id="paystack-status-pill" class="px-2.5 py-1 rounded-xl text-[11px] font-extrabold bg-amber-500/20 text-amber-300 border border-amber-500/40 flex items-center gap-1">
-                                <span>⏳</span> Payment Required
-                            </span>
-                            <button type="button" onclick="initiateShiftPaystackPayment()" class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs shadow-md transition active:scale-95 flex items-center gap-1.5">
-                                <span>💳</span> Pay Ksh ${paystack_shift_fee_kes}
+
+                        <div class="pt-2.5 border-t border-white/10 flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                            <input type="text" id="paystack-manual-ref-input" oninput="syncManualPaystackRef(this.value)" placeholder="Already paid? Paste Paystack Reference (no 2nd charge)" class="flex-1 px-3 py-2 rounded-xl bg-slate-950/90 border border-indigo-500/40 text-white text-xs font-mono placeholder-slate-400 focus:ring-2 focus:ring-emerald-400 outline-none">
+                            <button type="button" onclick="clearPendingPaystackRef()" class="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-gray-200 font-bold text-xs shrink-0 transition">
+                                Clear
                             </button>
                         </div>
                     </div>
                     ` : ''}
 
-                    <button type="submit" id="btn-save-shift" class="w-full ${is_paystack_paywalled ? 'bg-indigo-600 hover:bg-indigo-700' : 'bg-blue-600 hover:bg-blue-700'} active:scale-95 text-white font-bold py-3.5 rounded-xl text-sm transition shadow-md flex items-center justify-center gap-2">
-                        <span>${is_paystack_paywalled ? '🔒 Pay Ksh ' + paystack_shift_fee_kes + ' & Save Shift Record' : '🚀 Save Shift Record & Sync With Finance Ledger'}</span>
+                    <button type="submit" id="btn-save-shift" class="w-full ${is_paystack_paywalled ? (paystack_server_configured ? 'bg-indigo-600 hover:bg-indigo-700' : 'bg-amber-600 hover:bg-amber-500') : 'bg-blue-600 hover:bg-blue-700'} active:scale-95 text-white font-bold py-3.5 rounded-xl text-sm transition shadow-md flex items-center justify-center gap-2">
+                        <span>${is_paystack_paywalled ? (paystack_server_configured ? '🔒 Pay Ksh ' + paystack_shift_fee_kes + ' & Save Shift Record' : '♻️ Redeem Paid Reference & Save Shift (No New Charge)') : '🚀 Save Shift Record & Sync With Finance Ledger'}</span>
                     </button>
                 </div>
             </form>
@@ -7615,7 +7628,49 @@ export function renderRiderDashboard(data: any): string {
         // -------------------------------------------------------------
         // 💳 PAYSTACK SHIFT GATE CONTROLLER (Strictly for dex@gmail.com)
         // -------------------------------------------------------------
+        var PAYSTACK_SERVER_CONFIGURED = ${paystack_server_configured ? 'true' : 'false'};
+        var PENDING_PAYSTACK_REF_KEY = 'finatrack_pending_paystack_ref';
+
+        function applyPendingPaystackRefUI(ref) {
+            var clean = String(ref || '').trim();
+            var refInput = document.getElementById('shift_paystack_ref');
+            var manualInput = document.getElementById('paystack-manual-ref-input');
+            var pill = document.getElementById('paystack-status-pill');
+            if (refInput) refInput.value = clean;
+            if (manualInput && manualInput.value !== clean) manualInput.value = clean;
+            if (pill) {
+                if (clean) {
+                    pill.className = 'px-2.5 py-1 rounded-xl text-[11px] font-extrabold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 flex items-center gap-1';
+                    pill.innerHTML = '<span>✅</span> Paid Ref Ready (No 2nd Charge)';
+                } else if (PAYSTACK_SERVER_CONFIGURED) {
+                    pill.className = 'px-2.5 py-1 rounded-xl text-[11px] font-extrabold bg-amber-500/20 text-amber-300 border border-amber-500/40 flex items-center gap-1';
+                    pill.innerHTML = '<span>⏳</span> Payment Required';
+                } else {
+                    pill.className = 'px-2.5 py-1 rounded-xl text-[11px] font-extrabold bg-rose-500/25 text-rose-200 border border-rose-400/50 flex items-center gap-1';
+                    pill.innerHTML = '<span>⛔</span> Checkout Paused (No Charge)';
+                }
+            }
+        }
+
+        function syncManualPaystackRef(val) {
+            var clean = String(val || '').trim();
+            try {
+                if (clean) localStorage.setItem(PENDING_PAYSTACK_REF_KEY, clean);
+                else localStorage.removeItem(PENDING_PAYSTACK_REF_KEY);
+            } catch (e) {}
+            applyPendingPaystackRefUI(clean);
+        }
+
+        function clearPendingPaystackRef() {
+            try { localStorage.removeItem(PENDING_PAYSTACK_REF_KEY); } catch (e) {}
+            applyPendingPaystackRefUI('');
+        }
+
         function initiateShiftPaystackPayment() {
+            if (!PAYSTACK_SERVER_CONFIGURED) {
+                alert('Checkout is paused so you are NOT charged again: PAYSTACK_SECRET_KEY is missing in Cloudflare Pages Secrets. Add it in Cloudflare Pages → Settings → Variables and Secrets (Production), then paste your already-paid reference.');
+                return;
+            }
             var pk = ${safeJsonForScript(paystack_public_key)};
             var userEmail = ${safeJsonForScript(email || '')};
             var feeKes = ${Number(paystack_shift_fee_kes) || 0};
@@ -7657,15 +7712,11 @@ export function renderRiderDashboard(data: any): string {
                     }
                 },
                 callback: function(response) {
-                    var ref = response && response.reference ? String(response.reference) : '';
-                    var refInput = document.getElementById('shift_paystack_ref');
-                    if (refInput) {
-                        refInput.value = ref;
+                    var ref = response && response.reference ? String(response.reference).trim() : '';
+                    if (ref) {
+                        try { localStorage.setItem(PENDING_PAYSTACK_REF_KEY, ref); } catch (e) {}
                     }
-                    if (pill) {
-                        pill.className = 'px-2.5 py-1 rounded-xl text-[11px] font-extrabold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 flex items-center gap-1';
-                        pill.innerHTML = '<span>✅</span> Verified (' + escHtml(ref.slice(-6)) + ')';
-                    }
+                    applyPendingPaystackRefUI(ref);
                     var form = document.getElementById('rider-shift-log-form');
                     if (form) {
                         form.submit();
@@ -7679,21 +7730,50 @@ export function renderRiderDashboard(data: any): string {
             var isPaywalled = ${is_paystack_paywalled ? 'true' : 'false'};
             if (!isPaywalled) return true;
 
+            var manualInput = document.getElementById('paystack-manual-ref-input');
             var refInput = document.getElementById('shift_paystack_ref');
+            if (manualInput && manualInput.value && manualInput.value.trim().length > 0) {
+                var cleanManual = manualInput.value.trim();
+                try { localStorage.setItem(PENDING_PAYSTACK_REF_KEY, cleanManual); } catch (err) {}
+                if (refInput) refInput.value = cleanManual;
+            }
             if (refInput && refInput.value && refInput.value.trim().length > 0) {
                 return true;
             }
 
             if (e && e.preventDefault) e.preventDefault();
+            if (!PAYSTACK_SERVER_CONFIGURED) {
+                var gateCard = document.getElementById('paystack-shift-gate');
+                if (gateCard && gateCard.scrollIntoView) {
+                    gateCard.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                }
+                alert('Checkout is paused because PAYSTACK_SECRET_KEY is not configured on the server yet. Add it in Cloudflare Pages → Settings → Variables and Secrets (Production), then paste your already-paid reference (no new charge).');
+                return false;
+            }
             initiateShiftPaystackPayment();
             return false;
         }
 
         window.initiateShiftPaystackPayment = initiateShiftPaystackPayment;
         window.handleShiftFormSubmit = handleShiftFormSubmit;
+        window.syncManualPaystackRef = syncManualPaystackRef;
+        window.clearPendingPaystackRef = clearPendingPaystackRef;
 
         document.addEventListener('DOMContentLoaded', function() {
             var params = new URLSearchParams(window.location.search);
+            if (params.get('paystack_redeemed') === '1') {
+                try { localStorage.removeItem(PENDING_PAYSTACK_REF_KEY); } catch (e) {}
+                applyPendingPaystackRefUI('');
+            } else {
+                var urlRef = (params.get('paystack_ref') || '').trim();
+                var storedRef = '';
+                try { storedRef = (localStorage.getItem(PENDING_PAYSTACK_REF_KEY) || '').trim(); } catch (e) {}
+                var effectiveRef = urlRef || storedRef;
+                if (effectiveRef) {
+                    try { localStorage.setItem(PENDING_PAYSTACK_REF_KEY, effectiveRef); } catch (e) {}
+                    applyPendingPaystackRefUI(effectiveRef);
+                }
+            }
             if (params.get('paystack_gate') === '1' && ${is_paystack_paywalled ? 'true' : 'false'}) {
                 var gateCard = document.getElementById('paystack-shift-gate');
                 if (gateCard) {

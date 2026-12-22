@@ -400,6 +400,19 @@ async function runTests() {
   );
 
   console.log('✅ Rider Shift -> Finance Hub & I&M Bank sync, cloud prefs fallback, stale UUID resilience & idempotent re-sync passed');
+
+  // Verify Paystack guard flags & manual ref redemption render safely on /rider
+  assert.ok(riderAfterShift1.includes('PAYSTACK_SERVER_CONFIGURED'), 'Rider Hub must expose PAYSTACK_SERVER_CONFIGURED guard');
+  assert.ok(riderAfterShift1.includes('PENDING_PAYSTACK_REF_KEY'), 'Rider Hub must persist pending Paystack ref in localStorage');
+  const dexInit = await app.fetch(new Request('http://localhost/signup'));
+  let dexJar = mergeJar(getSetCookies(dexInit));
+  const dexRes = await postForm('/auth/signup', { full_name: 'Dex', email: 'dex@gmail.com', password: 'StrongPassword123!' }, dexJar);
+  dexJar = mergeJar(getSetCookies(dexRes), dexJar);
+  const dexRiderHtml = await (await app.fetch(new Request('http://localhost/rider', { headers: { Cookie: cookieHeader(dexJar) } }))).text();
+  assert.ok(dexRiderHtml.includes('id="paystack-manual-ref-input"'), 'Paywalled Rider Hub must render manual Paystack ref redemption input');
+  assert.ok(dexRiderHtml.includes('Checkout Paused'), 'Paywalled Rider Hub must pause checkout when PAYSTACK_SECRET_KEY is not configured');
+  console.log('✅ Paystack checkout pause guard & manual reference redemption verified');
+
   console.log('🎉 FULL-HOUSE SWEEP PASSED 100%!');
 }
 

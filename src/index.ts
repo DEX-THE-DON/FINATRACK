@@ -26,7 +26,7 @@ import { renderTraderDashboard } from './views/traderView';
 import { renderSalariedDashboard } from './views/salariedView';
 import { renderAuthView } from './views/authView';
 import { getActiveProfile, setActiveProfile, PROFILES, ProfileMode } from './utils/profile';
-import { getPaystackConfig, isUserPaywalled } from './utils/paystack';
+import { getPaystackConfig, isPaystackServerConfigured, isUserPaywalled } from './utils/paystack';
 import { addDaysIso, computeDailyQuest, getMondayIso } from './utils/dailyQuest';
 import { computeSystemIntelligence, inferSmartShiftDefaults, computeSmartHoldingPot, mapExpenseToTargetBucket, TargetExpenseBucket } from './utils/smartEngine';
 import {
@@ -1642,6 +1642,7 @@ app.get('/rider', async (c) => {
     paystack_public_key: paystackCfg.publicKey,
     paystack_shift_fee_kes: paystackCfg.shiftFeeKes,
     is_paystack_paywalled: isPaywalled,
+    paystack_server_configured: isPaystackServerConfigured(paystackCfg),
   });
 
   c.header('Cache-Control', 'no-cache, no-store, must-revalidate');
