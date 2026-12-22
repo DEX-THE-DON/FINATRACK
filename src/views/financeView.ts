@@ -862,6 +862,28 @@ export function renderFinanceDashboard(data: any): string {
         function toggleDebtForm(id) {
             var el = document.getElementById('debt-repay-' + id);
             if (!el) return;
+            var editEl = document.getElementById('debt-edit-' + id);
+            if (editEl) editEl.classList.add('hidden');
+            var parentCard = el.closest ? el.closest('.debt-card-item') : null;
+            if (parentCard && parentCard.classList.contains('hidden')) {
+                parentCard.classList.remove('hidden');
+            }
+            el.classList.toggle('hidden');
+            if (!el.classList.contains('hidden')) {
+                updateDebtRepayPreview(id);
+                try { el.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); } catch (e) {}
+                setTimeout(function() {
+                    var amtInp = el.querySelector('input[name="amount"]');
+                    if (amtInp && amtInp.focus) amtInp.focus();
+                }, 150);
+            }
+        }
+
+        function toggleDebtEditForm(id) {
+            var el = document.getElementById('debt-edit-' + id);
+            if (!el) return;
+            var repayEl = document.getElementById('debt-repay-' + id);
+            if (repayEl) repayEl.classList.add('hidden');
             var parentCard = el.closest ? el.closest('.debt-card-item') : null;
             if (parentCard && parentCard.classList.contains('hidden')) {
                 parentCard.classList.remove('hidden');
@@ -870,9 +892,50 @@ export function renderFinanceDashboard(data: any): string {
             if (!el.classList.contains('hidden')) {
                 try { el.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); } catch (e) {}
                 setTimeout(function() {
-                    var amtInp = el.querySelector('input[name="amount"]');
-                    if (amtInp && amtInp.focus) amtInp.focus();
+                    var paidInp = el.querySelector('input[name="paid_amount"]');
+                    if (paidInp && paidInp.focus) paidInp.focus();
                 }, 150);
+            }
+        }
+
+        function setDebtRepayAmount(id, amountVal) {
+            var wrap = document.getElementById('debt-repay-' + id);
+            if (!wrap) return;
+            var inp = wrap.querySelector('input[name="amount"]');
+            if (inp) {
+                inp.value = String(Math.max(0, Math.round(Number(amountVal || 0) * 100) / 100));
+            }
+            updateDebtRepayPreview(id);
+        }
+
+        function updateDebtRepayPreview(id) {
+            var wrap = document.getElementById('debt-repay-' + id);
+            var preview = document.getElementById('debt-repay-preview-' + id);
+            if (!wrap || !preview) return;
+            var amtInp = wrap.querySelector('input[name="amount"]');
+            var sel = wrap.querySelector('select[name="account_id"]');
+            var debtType = wrap.getAttribute('data-debt-type') || 'I_OWE';
+            var amt = parseFloat(amtInp ? amtInp.value : '0') || 0;
+            var opt = sel && sel.selectedOptions && sel.selectedOptions[0] ? sel.selectedOptions[0] : null;
+            var accVal = sel ? String(sel.value || '') : '';
+            if (!accVal || accVal === 'NONE' || !opt || amt <= 0) {
+                preview.textContent = amt > 0
+                    ? '💵 Cash-only update — no linked account balance changed.'
+                    : 'Enter an amount to preview Debit / Credit effect.';
+                preview.className = 'text-[10px] font-bold px-2.5 py-1.5 rounded-lg bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-300';
+                return;
+            }
+            var accName = opt.getAttribute('data-name') || 'Account';
+            var curBal = parseFloat(opt.getAttribute('data-balance') || '0') || 0;
+            var isBorrowed = debtType === 'I_OWE';
+            var newBal = isBorrowed ? (curBal - amt) : (curBal + amt);
+            var fmt = function(n) { return 'Ksh ' + Number(n).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }); };
+            if (isBorrowed) {
+                preview.textContent = '🔴 Will DEBIT -' + fmt(amt) + ' from ' + accName + ' → New Bal: ' + fmt(newBal);
+                preview.className = 'text-[10px] font-extrabold px-2.5 py-1.5 rounded-lg bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800';
+            } else {
+                preview.textContent = '🟢 Will CREDIT +' + fmt(amt) + ' into ' + accName + ' → New Bal: ' + fmt(newBal);
+                preview.className = 'text-[10px] font-extrabold px-2.5 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800';
             }
         }
 
@@ -1332,6 +1395,9 @@ export function renderFinanceDashboard(data: any): string {
         window.applyDebtDisplay = applyDebtDisplay;
         window.switchDebtTab = switchDebtTab;
         window.toggleDebtForm = toggleDebtForm;
+        window.toggleDebtEditForm = toggleDebtEditForm;
+        window.setDebtRepayAmount = setDebtRepayAmount;
+        window.updateDebtRepayPreview = updateDebtRepayPreview;
         window.openNewDebtForm = openNewDebtForm;
 
         window.txNextPage = txNextPage;
@@ -5388,6 +5454,10 @@ export function renderFinanceDashboard(data: any): string {
                     const remainingAmt = Number(d.remaining ?? Math.max(0, totalAmt - paidAmt));
                     const percent = d.percent ?? (totalAmt > 0 ? Math.min(100, Math.round((paidAmt / totalAmt) * 100)) : 0);
                     const safeDebtId = escapeHtml(String(d.id || '').replace(/[^a-zA-Z0-9_-]/g, ''));
+                    const linkedAcc = d.account_id ? accounts.find((a: any) => String(a.id) === String(d.account_id)) : null;
+                    const q25 = Math.max(1, Math.round(remainingAmt * 0.25));
+                    const q50 = Math.max(1, Math.round(remainingAmt * 0.5));
+                    const dueDateVal = String(d.due_at || today).slice(0, 10);
 
                     return `
                     <div class="debt-card-item ${idx >= 4 ? 'hidden ' : ''}${isDanger ? 'border-2 border-rose-500 ring-2 ring-rose-500/30 shadow-md' : 'border border-gray-200 dark:border-gray-800 shadow-2xs'} bg-gray-50 dark:bg-gray-950 p-4 rounded-xl space-y-3 flex flex-col justify-between transition-all" data-debt-type="${escapeHtml(d.debt_type)}" data-is-danger="${isDanger ? 'true' : 'false'}">
@@ -5403,10 +5473,16 @@ export function renderFinanceDashboard(data: any): string {
                                         ` : `
                                             <span class="text-[10px] bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300 border border-amber-200 dark:border-amber-800 font-extrabold px-2 py-0.2 rounded-full">Active</span>
                                         `}
+                                        ${linkedAcc ? `
+                                            <span class="text-[10px] bg-indigo-50 text-indigo-700 dark:bg-indigo-950/70 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 font-bold px-2 py-0.2 rounded-full">🏦 Synced: ${escapeHtml(linkedAcc.name)}</span>
+                                        ` : ''}
                                     </div>
                                     <h3 class="font-bold text-gray-900 dark:text-white text-base mt-0.5">${escapeHtml(d.person_name || d.name || 'Unnamed Debt')}</h3>
                                 </div>
                                 <div class="flex items-center space-x-1 shrink-0">
+                                    <button type="button" onclick="toggleDebtEditForm('${safeDebtId}')" title="Edit loan & sync balance" class="p-1 hover:bg-indigo-100 dark:hover:bg-indigo-950 rounded-lg text-indigo-600 dark:text-indigo-400 text-xs font-bold transition">
+                                        ✏️ Edit
+                                    </button>
                                     <form action="/debts/toggle-status/${escapeHtml(d.id)}" method="POST" class="inline">
                                         <button type="submit" title="Toggle Paid/Active" class="p-1 hover:bg-gray-200 dark:hover:bg-gray-800 rounded-lg text-gray-500 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white text-xs transition">
                                             ${d.is_settled ? '🔄 Reopen' : '✓ Mark Paid'}
@@ -5464,18 +5540,29 @@ export function renderFinanceDashboard(data: any): string {
                             <p class="text-center text-xs text-emerald-600 dark:text-emerald-400 font-bold py-1">🎉 Fully Settled & Closed</p>
                             `}
 
-                            <div id="debt-repay-${safeDebtId}" class="hidden p-3 bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-xl space-y-2.5">
+                            <div id="debt-repay-${safeDebtId}" data-debt-type="${escapeHtml(d.debt_type)}" class="hidden p-3 bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-xl space-y-2.5">
                                 <form action="/debts/repay/${safeDebtId}" method="POST" class="space-y-2">
                                     <div>
-                                        <label class="block text-[11px] font-bold text-gray-700 dark:text-gray-300 mb-0.5">Amount to ${isBorrowed ? 'Repay' : 'Collect'} (<span class="curr-symbol-label">Ksh</span>)</label>
-                                        <input type="number" step="any" min="1" inputmode="decimal" name="amount" value="${remainingAmt > 0 ? remainingAmt : ''}" placeholder="${remainingAmt}" data-placeholder-base="${remainingAmt}" class="w-full p-2 bg-gray-50 dark:bg-gray-950 border border-gray-200 dark:border-gray-600 text-gray-900 dark:text-white rounded-lg text-xs font-bold convertible-placeholder" required>
+                                        <label class="block text-[11px] font-bold text-gray-700 dark:text-gray-300 mb-1">Amount to ${isBorrowed ? 'Repay (Partial or Full)' : 'Collect (Partial or Full)'} (<span class="curr-symbol-label">Ksh</span>)</label>
+                                        <input type="number" step="any" min="1" inputmode="decimal" name="amount" oninput="updateDebtRepayPreview('${safeDebtId}')" value="${remainingAmt > 0 ? remainingAmt : ''}" placeholder="${remainingAmt}" data-placeholder-base="${remainingAmt}" class="w-full p-2 bg-gray-50 dark:bg-gray-950 border border-gray-200 dark:border-gray-600 text-gray-900 dark:text-white rounded-lg text-xs font-bold convertible-placeholder" required>
+                                        ${remainingAmt > 0 ? `
+                                        <div class="flex flex-wrap gap-1 mt-1.5">
+                                            <button type="button" onclick="setDebtRepayAmount('${safeDebtId}', ${q25})" class="px-2 py-0.5 rounded-md bg-gray-100 dark:bg-gray-800 hover:bg-indigo-100 dark:hover:bg-indigo-950 text-[10px] font-bold text-gray-700 dark:text-gray-300">25% (${q25})</button>
+                                            <button type="button" onclick="setDebtRepayAmount('${safeDebtId}', ${q50})" class="px-2 py-0.5 rounded-md bg-gray-100 dark:bg-gray-800 hover:bg-indigo-100 dark:hover:bg-indigo-950 text-[10px] font-bold text-gray-700 dark:text-gray-300">50% (${q50})</button>
+                                            <button type="button" onclick="setDebtRepayAmount('${safeDebtId}', 500)" class="px-2 py-0.5 rounded-md bg-gray-100 dark:bg-gray-800 hover:bg-indigo-100 dark:hover:bg-indigo-950 text-[10px] font-bold text-gray-700 dark:text-gray-300">500</button>
+                                            <button type="button" onclick="setDebtRepayAmount('${safeDebtId}', 1000)" class="px-2 py-0.5 rounded-md bg-gray-100 dark:bg-gray-800 hover:bg-indigo-100 dark:hover:bg-indigo-950 text-[10px] font-bold text-gray-700 dark:text-gray-300">1,000</button>
+                                            <button type="button" onclick="setDebtRepayAmount('${safeDebtId}', ${remainingAmt})" class="px-2 py-0.5 rounded-md bg-indigo-100 dark:bg-indigo-950 text-[10px] font-extrabold text-indigo-700 dark:text-indigo-300">Full</button>
+                                        </div>` : ''}
                                     </div>
                                     <div>
-                                        <label class="block text-[11px] font-bold text-gray-700 dark:text-gray-300 mb-0.5">${isBorrowed ? 'Payment Source Account' : 'Deposit Destination Account'}</label>
-                                        <select name="account_id" class="w-full p-2 bg-gray-50 dark:bg-gray-950 border border-gray-200 dark:border-gray-600 text-gray-900 dark:text-white rounded-lg text-xs font-medium">
-                                            <option value="">-- Cash / General Expense Ledger --</option>
-                                             ${accounts.map((a: any) => `<option value="${escapeHtml(a.id)}">${escapeHtml(a.name)} (Bal: ${formatKes(a.balance)})</option>`).join('')}
+                                        <label class="block text-[11px] font-bold text-gray-700 dark:text-gray-300 mb-0.5">${isBorrowed ? 'Debit From Account' : 'Credit Into Account'}</label>
+                                        <select name="account_id" onchange="updateDebtRepayPreview('${safeDebtId}')" class="w-full p-2 bg-gray-50 dark:bg-gray-950 border border-gray-200 dark:border-gray-600 text-gray-900 dark:text-white rounded-lg text-xs font-medium">
+                                            <option value="NONE" ${!linkedAcc ? 'selected' : ''}>-- Cash Only (Don't Debit/Credit Account) --</option>
+                                            ${accounts.map((a: any) => `<option value="${escapeHtml(a.id)}" data-name="${escapeHtml(a.name)}" data-balance="${Number(a.balance || 0)}" ${linkedAcc && String(linkedAcc.id) === String(a.id) ? 'selected' : ''}>${escapeHtml(a.name)} (Bal: ${formatKes(a.balance)})</option>`).join('')}
                                         </select>
+                                    </div>
+                                    <div id="debt-repay-preview-${safeDebtId}" class="text-[10px] font-bold px-2.5 py-1.5 rounded-lg bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-300">
+                                        Enter an amount to preview Debit / Credit effect.
                                     </div>
                                     <div>
                                         <label class="block text-[11px] font-bold text-gray-700 dark:text-gray-300 mb-0.5">Date</label>
@@ -5483,9 +5570,68 @@ export function renderFinanceDashboard(data: any): string {
                                     </div>
                                     <div class="flex gap-2 pt-1">
                                         <button type="submit" class="flex-1 ${isBorrowed ? 'bg-rose-600 hover:bg-rose-500' : 'bg-emerald-600 hover:bg-emerald-500'} text-white font-bold py-1.5 rounded-lg text-xs transition active:scale-95 shadow-2xs">
-                                            Confirm ${isBorrowed ? 'Repayment' : 'Collection'}
+                                            Confirm ${isBorrowed ? 'Repayment (Debit)' : 'Collection (Credit)'}
                                         </button>
                                         <button type="button" onclick="toggleDebtForm('${safeDebtId}')" class="px-2.5 py-1.5 bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-700 font-semibold rounded-lg text-xs">
+                                            Cancel
+                                        </button>
+                                    </div>
+                                </form>
+                            </div>
+
+                            <div id="debt-edit-${safeDebtId}" class="hidden p-3 bg-indigo-50/60 dark:bg-slate-900 border border-indigo-200 dark:border-indigo-800/70 rounded-xl space-y-2.5">
+                                <div class="flex items-center justify-between">
+                                    <span class="text-[11px] font-black text-indigo-800 dark:text-indigo-300">✏️ Edit Loan &amp; Sync Account</span>
+                                    <button type="button" onclick="toggleDebtEditForm('${safeDebtId}')" class="text-xs text-gray-400 hover:text-gray-600">✕</button>
+                                </div>
+                                <form action="/debts/edit/${safeDebtId}" method="POST" class="space-y-2 text-xs">
+                                    <div>
+                                        <label class="block text-[10px] font-bold text-gray-600 dark:text-gray-400 mb-0.5">Lender / Borrower Name</label>
+                                        <input type="text" name="person_name" value="${escapeHtml(d.person_name || d.name || '')}" class="w-full p-2 bg-white dark:bg-gray-950 border border-gray-200 dark:border-gray-700 rounded-lg font-bold text-gray-900 dark:text-white" required>
+                                    </div>
+                                    <div class="grid grid-cols-2 gap-2">
+                                        <div>
+                                            <label class="block text-[10px] font-bold text-gray-600 dark:text-gray-400 mb-0.5">Type</label>
+                                            <select name="debt_type" class="w-full p-2 bg-white dark:bg-gray-950 border border-gray-200 dark:border-gray-700 rounded-lg font-bold text-gray-900 dark:text-white">
+                                                <option value="I_OWE" ${isBorrowed ? 'selected' : ''}>🔴 I Owe</option>
+                                                <option value="OWED_TO_ME" ${!isBorrowed ? 'selected' : ''}>🟢 Owed to Me</option>
+                                            </select>
+                                        </div>
+                                        <div>
+                                            <label class="block text-[10px] font-bold text-gray-600 dark:text-gray-400 mb-0.5">Due Date</label>
+                                            <input type="date" name="due_at" value="${escapeHtml(dueDateVal)}" class="w-full p-2 bg-white dark:bg-gray-950 border border-gray-200 dark:border-gray-700 rounded-lg font-semibold text-gray-900 dark:text-white" required>
+                                        </div>
+                                    </div>
+                                    <div class="grid grid-cols-2 gap-2">
+                                        <div>
+                                            <label class="block text-[10px] font-bold text-gray-600 dark:text-gray-400 mb-0.5">Total Principal</label>
+                                            <input type="number" step="any" min="1" name="total_amount" value="${totalAmt}" class="w-full p-2 bg-white dark:bg-gray-950 border border-gray-200 dark:border-gray-700 rounded-lg font-bold text-gray-900 dark:text-white" required>
+                                        </div>
+                                        <div>
+                                            <label class="block text-[10px] font-bold text-indigo-700 dark:text-indigo-300 mb-0.5">Paid So Far</label>
+                                            <input type="number" step="any" min="0" name="paid_amount" value="${paidAmt}" class="w-full p-2 bg-white dark:bg-gray-950 border border-indigo-300 dark:border-indigo-700 rounded-lg font-black text-indigo-700 dark:text-indigo-300" required>
+                                        </div>
+                                    </div>
+                                    <div>
+                                        <label class="block text-[10px] font-bold text-gray-600 dark:text-gray-400 mb-0.5">Synced Account</label>
+                                        <select name="account_id" class="w-full p-2 bg-white dark:bg-gray-950 border border-gray-200 dark:border-gray-700 rounded-lg font-semibold text-gray-900 dark:text-white">
+                                            <option value="NONE" ${!linkedAcc ? 'selected' : ''}>-- No Synced Account --</option>
+                                            ${accounts.map((a: any) => `<option value="${escapeHtml(a.id)}" ${linkedAcc && String(linkedAcc.id) === String(a.id) ? 'selected' : ''}>${escapeHtml(a.name)} (Bal: ${formatKes(a.balance)})</option>`).join('')}
+                                        </select>
+                                    </div>
+                                    <div>
+                                        <label class="block text-[10px] font-bold text-gray-600 dark:text-gray-400 mb-0.5">Notes (Optional)</label>
+                                        <input type="text" name="description" value="${escapeHtml(d.description || '')}" placeholder="e.g. Paid via M-Pesa" class="w-full p-2 bg-white dark:bg-gray-950 border border-gray-200 dark:border-gray-700 rounded-lg text-gray-900 dark:text-white">
+                                    </div>
+                                    <label class="flex items-start gap-2 text-[10px] text-gray-700 dark:text-gray-300 font-semibold cursor-pointer">
+                                        <input type="checkbox" name="sync_account" value="1" checked class="mt-0.5 rounded border-indigo-400 text-indigo-600">
+                                        <span>Sync paid-amount change to selected account (Debit if I owe / Credit if owed to me)</span>
+                                    </label>
+                                    <div class="flex gap-2">
+                                        <button type="submit" class="flex-1 bg-indigo-600 hover:bg-indigo-500 text-white font-bold py-1.5 rounded-lg text-xs transition active:scale-95">
+                                            Save Changes
+                                        </button>
+                                        <button type="button" onclick="toggleDebtEditForm('${safeDebtId}')" class="px-2.5 py-1.5 bg-gray-200 dark:bg-gray-800 text-gray-700 dark:text-gray-300 font-semibold rounded-lg text-xs">
                                             Cancel
                                         </button>
                                     </div>

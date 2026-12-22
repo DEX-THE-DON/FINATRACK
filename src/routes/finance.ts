@@ -34,7 +34,7 @@ import { parseSmartCommand, inferSmartBillCategory, filterDuplicateSmsEntries } 
 import { renderFinancialStatement } from '../views/statementView';
 import { Decimal } from 'decimal.js';
 import { getStrictSaverConfig, saveStrictSaverConfigCookie, getSavedRiderLogs, saveRiderLogsCookie, toggleRestDay } from './rider';
-import { getSavedSalariedLoans, resolveEffectiveSalariedLoans, saveSalariedLoansCookie, SalariedLoanRecord } from './salaried';
+import { getSavedSalariedLoans, resolveEffectiveSalariedLoans, saveSalariedLoansCookie, SalariedLoanRecord, extractLoanDescriptionMeta, encodeLoanDescriptionMeta, applyLoanAccountDelta } from './salaried';
 
 export const financeRoutes = new Hono<{ Bindings: AppEnv }>();
 
@@ -1755,6 +1755,11 @@ financeRoutes.post('/debts/create', async (c) => {
     return c.redirect(`/?toast=${encodeURIComponent('Please enter a valid loan amount greater than 0.')}#debts-card`, 303);
   }
 
+  const encodedDbDesc = encodeLoanDescriptionMeta({
+    accountId: accountId || null,
+    notes: description,
+  });
+
   let recordId = `loan-${Date.now()}`;
   try {
     const { data: newDebt, error } = await supabase.from('debts').insert({
@@ -1766,7 +1771,7 @@ financeRoutes.post('/debts/create', async (c) => {
       issued_at: issuedAt,
       due_at: dueAt,
       status: statusVal,
-      description,
+      description: encodedDbDesc || null,
     }).select().single();
 
     if (!error && newDebt && newDebt.id) {
@@ -1782,6 +1787,7 @@ financeRoutes.post('/debts/create', async (c) => {
     person_name: personName,
     debt_type: debtType,
     loan_category: debtType === 'OWED_TO_ME' ? 'Personal Credit / Lent' : 'Personal / Mobile Loan',
+    account_id: accountId || null,
     total_amount: rawTotal,
     paid_amount: rawPaid,
     monthly_installment: 0,
@@ -1851,23 +1857,44 @@ financeRoutes.post('/debts/repay/:id', async (c) => {
   const id = c.req.param('id');
   const body = await c.req.parseBody();
   const rawAmt = parseSafeAmount(body['amount']);
-  const accountId = body['account_id'] ? sanitizeText(body['account_id'], 80) : null;
+  const rawAccInput = body['account_id'] !== undefined ? sanitizeText(body['account_id'], 80) : '';
   const paymentDate = parseSafeDate(body['payment_date']);
 
   const cookieLoans = getSavedSalariedLoans(c);
   const cookieIdx = cookieLoans.findIndex((l) => String(l.id) === String(id));
   const { data: dbDebt } = await scopeQueryByOwner(supabase.from('debts').select('*').eq('id', id), userId).single();
 
-  const targetDebt: any = dbDebt || (cookieIdx >= 0 ? cookieLoans[cookieIdx] : null);
+  const dbMeta = dbDebt ? extractLoanDescriptionMeta(dbDebt.description) : { category: null, accountId: null, cleanDescription: '' };
+  const targetDebt: any = dbDebt
+    ? {
+        ...dbDebt,
+        account_id: dbMeta.accountId || (cookieIdx >= 0 ? cookieLoans[cookieIdx].account_id : null) || null,
+        loan_category: dbMeta.category || (cookieIdx >= 0 ? cookieLoans[cookieIdx].loan_category : null),
+        description: dbMeta.cleanDescription,
+      }
+    : (cookieIdx >= 0 ? cookieLoans[cookieIdx] : null);
+
+  let toastMsg = 'Payment recorded and expenses synced';
   if (targetDebt && rawAmt > 0) {
-    const newPaid = toDecimal(targetDebt.paid_amount || 0).plus(rawAmt).toNumber();
-    const isPaid = newPaid >= Number(targetDebt.total_amount || 0);
+    const skipAccount = rawAccInput.toUpperCase() === 'NONE';
+    const effectiveAccountId = skipAccount ? null : (rawAccInput || targetDebt.account_id || null);
+    const debtType: 'I_OWE' | 'OWED_TO_ME' = targetDebt.debt_type === 'OWED_TO_ME' ? 'OWED_TO_ME' : 'I_OWE';
+    const newPaid = toDecimal(targetDebt.paid_amount || 0).plus(rawAmt).toDecimalPlaces(2).toNumber();
+    const totalAmt = Number(targetDebt.total_amount || 0);
+    const remainingAfter = Math.max(0, toDecimal(totalAmt).minus(newPaid).toDecimalPlaces(2).toNumber());
+    const isPaid = newPaid >= totalAmt;
     const newStatus: 'ACTIVE' | 'PAID' = isPaid ? 'PAID' : 'ACTIVE';
+    const nextDbDesc = encodeLoanDescriptionMeta({
+      category: targetDebt.loan_category,
+      accountId: effectiveAccountId || targetDebt.account_id || null,
+      notes: targetDebt.description,
+    });
 
     try {
       await scopeQueryByOwner(supabase.from('debts').update({
         paid_amount: newPaid,
         status: newStatus,
+        description: nextDbDesc || null,
         updated_at: new Date().toISOString(),
       }).eq('id', id), userId);
     } catch (e) {}
@@ -1877,6 +1904,7 @@ financeRoutes.post('/debts/repay/:id', async (c) => {
         ...cookieLoans[cookieIdx],
         paid_amount: newPaid,
         status: newStatus,
+        account_id: effectiveAccountId || cookieLoans[cookieIdx].account_id || null,
       };
       saveSalariedLoansCookie(c, cookieLoans);
     } else {
@@ -1884,9 +1912,10 @@ financeRoutes.post('/debts/repay/:id', async (c) => {
         {
           id: String(targetDebt.id),
           person_name: String(targetDebt.person_name || 'Lender'),
-          debt_type: targetDebt.debt_type === 'OWED_TO_ME' ? 'OWED_TO_ME' : 'I_OWE',
-          loan_category: 'Personal / Mobile Loan',
-          total_amount: Number(targetDebt.total_amount) || 0,
+          debt_type: debtType,
+          loan_category: targetDebt.loan_category || 'Personal / Mobile Loan',
+          account_id: effectiveAccountId || targetDebt.account_id || null,
+          total_amount: totalAmt,
           paid_amount: newPaid,
           issued_at: String(targetDebt.issued_at || paymentDate),
           due_at: String(targetDebt.due_at || paymentDate),
@@ -1897,47 +1926,147 @@ financeRoutes.post('/debts/repay/:id', async (c) => {
       ]);
     }
 
-    // Account balance update if account was selected (owner-scoped)
-    if (accountId) {
-      const { data: acc } = await scopeQueryByOwner(supabase.from('accounts').select('*').eq('id', accountId), userId).single();
-      if (acc) {
-        if (targetDebt.debt_type === 'I_OWE') {
-          const newBal = toDecimal(acc.balance).minus(rawAmt).toNumber();
-          await scopeQueryByOwner(supabase.from('accounts').update({ balance: newBal }).eq('id', accountId), userId);
-        } else {
-          const newBal = toDecimal(acc.balance).plus(rawAmt).toNumber();
-          await scopeQueryByOwner(supabase.from('accounts').update({ balance: newBal }).eq('id', accountId), userId);
-        }
+    let syncSummary = '';
+    if (effectiveAccountId) {
+      const res = await applyLoanAccountDelta({
+        supabase,
+        userId,
+        accountId: effectiveAccountId,
+        debtType,
+        paidDelta: rawAmt,
+        personName: String(targetDebt.person_name || 'Counterparty'),
+        paymentDate,
+        reasonTag: isPaid ? 'Final Payment' : 'Partial Payment',
+      });
+      if (res.synced && res.newBalance !== null) {
+        syncSummary = ` • ${res.action === 'DEBITED' ? '🔴 Debited' : '🟢 Credited'} ${res.accountName} (Now Ksh ${res.newBalance.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })})`;
       }
+    } else {
+      try {
+        await supabase.from('transactions').insert({
+          ...(userId ? { user_id: userId } : {}),
+          transaction_type: debtType === 'I_OWE' ? 'EXPENSE' : 'INCOME',
+          category: debtType === 'I_OWE' ? 'Debt & Loan Repayments' : 'Debt Collections',
+          amount: rawAmt,
+          date: paymentDate,
+          description: debtType === 'I_OWE'
+            ? `Loan Repayment: ${targetDebt.person_name}`
+            : `Debt Recovery from: ${targetDebt.person_name}`,
+        });
+      } catch (e) {}
     }
 
-    // Always log the repayment/recovery in transactions so Monthly Expenses & Income stay in sync
-    try {
-      if (targetDebt.debt_type === 'I_OWE') {
-        await supabase.from('transactions').insert({
-          ...(userId ? { user_id: userId } : {}),
-          ...(accountId ? { account_id: accountId } : {}),
-          transaction_type: 'EXPENSE',
-          category: 'Debt & Loan Repayments',
-          amount: rawAmt,
-          date: paymentDate,
-          description: `Loan Repayment: ${targetDebt.person_name}`,
-        });
-      } else {
-        await supabase.from('transactions').insert({
-          ...(userId ? { user_id: userId } : {}),
-          ...(accountId ? { account_id: accountId } : {}),
-          transaction_type: 'INCOME',
-          category: 'Debt Collections',
-          amount: rawAmt,
-          date: paymentDate,
-          description: `Debt Recovery from: ${targetDebt.person_name}`,
-        });
-      }
-    } catch (e) {}
+    const verb = debtType === 'I_OWE' ? 'Paid' : 'Collected';
+    const remPart = isPaid ? ' • Fully Settled! 🎉' : ` • Remaining: Ksh ${remainingAfter.toLocaleString()}`;
+    toastMsg = `✅ ${verb} Ksh ${rawAmt.toLocaleString()} for ${targetDebt.person_name}${remPart}${syncSummary}`;
   }
 
-  return c.redirect('/?toast=Payment+recorded+and+expenses+synced#debts-card', 303);
+  return c.redirect(`/?toast=${encodeURIComponent(toastMsg)}#debts-card`, 303);
+});
+
+financeRoutes.post('/debts/edit/:id', async (c) => {
+  const { supabase, userId } = await getRequestContext(c);
+  const id = c.req.param('id');
+  const body = await c.req.parseBody();
+
+  const cookieLoans = getSavedSalariedLoans(c);
+  const cookieIdx = cookieLoans.findIndex((l) => String(l.id) === String(id));
+  const { data: dbDebt } = await scopeQueryByOwner(supabase.from('debts').select('*').eq('id', id), userId).single();
+
+  const dbMeta = dbDebt ? extractLoanDescriptionMeta(dbDebt.description) : { category: null, accountId: null, cleanDescription: '' };
+  const existing: any = dbDebt
+    ? {
+        ...dbDebt,
+        account_id: dbMeta.accountId || (cookieIdx >= 0 ? cookieLoans[cookieIdx].account_id : null) || null,
+        loan_category: dbMeta.category || (cookieIdx >= 0 ? cookieLoans[cookieIdx].loan_category : null),
+        description: dbMeta.cleanDescription,
+      }
+    : (cookieIdx >= 0 ? cookieLoans[cookieIdx] : null);
+
+  if (!existing) {
+    return c.redirect(`/?toast=${encodeURIComponent('⚠️ Loan record not found.')}#debts-card`, 303);
+  }
+
+  const personName = sanitizeText(body['person_name'] ?? existing.person_name, 120);
+  const debtType: 'I_OWE' | 'OWED_TO_ME' = String(body['debt_type'] || existing.debt_type) === 'OWED_TO_ME' ? 'OWED_TO_ME' : 'I_OWE';
+  const totalAmount = parseSafeAmount(body['total_amount'] ?? existing.total_amount);
+  const paidAmount = Math.max(0, parseSafeAmount(body['paid_amount'] ?? existing.paid_amount));
+  const dueAt = parseSafeDate(body['due_at'], String(existing.due_at || '').slice(0, 10));
+  const rawDesc = body['description'] !== undefined ? sanitizeText(body['description'], 300) : String(existing.description || '');
+  const rawAcc = body['account_id'] !== undefined ? sanitizeText(body['account_id'], 80) : String(existing.account_id || '');
+  const accountId = rawAcc && rawAcc.toUpperCase() !== 'NONE' ? rawAcc : null;
+  const syncAccount = body['sync_account'] === '1' || body['sync_account'] === 'on' || body['sync_account'] === 'true';
+
+  if (!personName || totalAmount <= 0) {
+    return c.redirect(`/?toast=${encodeURIComponent('⚠️ Enter a valid lender/borrower name and principal amount.')}#debts-card`, 303);
+  }
+
+  const oldPaid = Number(existing.paid_amount || 0);
+  const paidDelta = toDecimal(paidAmount).minus(oldPaid).toDecimalPlaces(2).toNumber();
+  const newStatus: 'ACTIVE' | 'PAID' = paidAmount >= totalAmount ? 'PAID' : 'ACTIVE';
+  const encodedDesc = encodeLoanDescriptionMeta({
+    category: existing.loan_category,
+    accountId,
+    notes: rawDesc,
+  });
+
+  try {
+    await scopeQueryByOwner(supabase.from('debts').update({
+      person_name: personName,
+      debt_type: debtType,
+      total_amount: totalAmount,
+      paid_amount: paidAmount,
+      due_at: dueAt,
+      status: newStatus,
+      description: encodedDesc || null,
+      updated_at: new Date().toISOString(),
+    }).eq('id', id), userId);
+  } catch (e) {}
+
+  const updatedCookie: SalariedLoanRecord = {
+    id: String(existing.id),
+    ...(userId ? { user_id: userId } : {}),
+    person_name: personName,
+    debt_type: debtType,
+    loan_category: existing.loan_category || (debtType === 'OWED_TO_ME' ? 'Personal Credit / Lent' : 'Personal / Mobile Loan'),
+    account_id: accountId,
+    total_amount: totalAmount,
+    paid_amount: paidAmount,
+    monthly_installment: existing.monthly_installment || 0,
+    issued_at: String(existing.issued_at || new Date().toISOString().slice(0, 10)),
+    due_at: dueAt,
+    status: newStatus,
+    description: extractLoanDescriptionMeta(rawDesc).cleanDescription,
+  };
+  if (cookieIdx >= 0) {
+    cookieLoans[cookieIdx] = updatedCookie;
+    saveSalariedLoansCookie(c, cookieLoans);
+  } else {
+    saveSalariedLoansCookie(c, [updatedCookie, ...cookieLoans]);
+  }
+
+  let syncSummary = '';
+  if (syncAccount && accountId && paidDelta !== 0) {
+    const res = await applyLoanAccountDelta({
+      supabase,
+      userId,
+      accountId,
+      debtType,
+      paidDelta,
+      personName,
+      paymentDate: new Date().toISOString().slice(0, 10),
+      reasonTag: 'Loan Edit',
+    });
+    if (res.synced && res.newBalance !== null) {
+      syncSummary = ` • ${res.action === 'DEBITED' ? '🔴 Debited' : '🟢 Credited'} ${res.accountName} Ksh ${res.amount.toLocaleString()} (Now Ksh ${res.newBalance.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })})`;
+    }
+  }
+
+  const remaining = Math.max(0, toDecimal(totalAmount).minus(paidAmount).toDecimalPlaces(2).toNumber());
+  return c.redirect(
+    `/?toast=${encodeURIComponent(`✏️ Updated ${personName} (Paid: Ksh ${paidAmount.toLocaleString()} • Remaining: Ksh ${remaining.toLocaleString()})${syncSummary}`)}#debts-card`,
+    303
+  );
 });
 
 financeRoutes.post('/debts/toggle-status/:id', async (c) => {
@@ -1947,13 +2076,19 @@ financeRoutes.post('/debts/toggle-status/:id', async (c) => {
   const cookieIdx = cookieLoans.findIndex((l) => String(l.id) === String(id));
   const { data: dbDebt } = await scopeQueryByOwner(supabase.from('debts').select('*').eq('id', id), userId).single();
 
-  const debt: any = dbDebt || (cookieIdx >= 0 ? cookieLoans[cookieIdx] : null);
+  const dbMeta = dbDebt ? extractLoanDescriptionMeta(dbDebt.description) : { category: null, accountId: null, cleanDescription: '' };
+  const debt: any = dbDebt
+    ? { ...dbDebt, account_id: dbMeta.accountId || (cookieIdx >= 0 ? cookieLoans[cookieIdx].account_id : null) || null }
+    : (cookieIdx >= 0 ? cookieLoans[cookieIdx] : null);
+
+  let syncSummary = '';
   if (debt) {
     const newStatus: 'ACTIVE' | 'PAID' = debt.status === 'PAID' ? 'ACTIVE' : 'PAID';
     const prevPaid = Number(debt.paid_amount || 0);
     const totalAmt = Number(debt.total_amount || 0);
     const newPaid = newStatus === 'PAID' ? totalAmt : 0.00;
-    const settledDelta = Math.max(0, totalAmt - prevPaid);
+    const settledDelta = Math.max(0, toDecimal(totalAmt).minus(prevPaid).toDecimalPlaces(2).toNumber());
+    const debtType: 'I_OWE' | 'OWED_TO_ME' = debt.debt_type === 'OWED_TO_ME' ? 'OWED_TO_ME' : 'I_OWE';
 
     try {
       await scopeQueryByOwner(supabase.from('debts').update({
@@ -1973,21 +2108,37 @@ financeRoutes.post('/debts/toggle-status/:id', async (c) => {
     }
 
     if (newStatus === 'PAID' && settledDelta > 0) {
-      try {
-        await supabase.from('transactions').insert({
-          ...(userId ? { user_id: userId } : {}),
-          transaction_type: debt.debt_type === 'I_OWE' ? 'EXPENSE' : 'INCOME',
-          category: debt.debt_type === 'I_OWE' ? 'Debt & Loan Repayments' : 'Debt Collections',
-          amount: settledDelta,
-          date: new Date().toISOString().slice(0, 10),
-          description: debt.debt_type === 'I_OWE'
-            ? `Loan Repayment: ${debt.person_name} (Marked Settled)`
-            : `Debt Recovery from: ${debt.person_name} (Marked Settled)`,
+      if (debt.account_id) {
+        const res = await applyLoanAccountDelta({
+          supabase,
+          userId,
+          accountId: debt.account_id,
+          debtType,
+          paidDelta: settledDelta,
+          personName: String(debt.person_name || 'Counterparty'),
+          paymentDate: new Date().toISOString().slice(0, 10),
+          reasonTag: 'Marked Settled',
         });
-      } catch (e) {}
+        if (res.synced && res.newBalance !== null) {
+          syncSummary = ` • ${res.action === 'DEBITED' ? '🔴 Debited' : '🟢 Credited'} ${res.accountName}`;
+        }
+      } else {
+        try {
+          await supabase.from('transactions').insert({
+            ...(userId ? { user_id: userId } : {}),
+            transaction_type: debtType === 'I_OWE' ? 'EXPENSE' : 'INCOME',
+            category: debtType === 'I_OWE' ? 'Debt & Loan Repayments' : 'Debt Collections',
+            amount: settledDelta,
+            date: new Date().toISOString().slice(0, 10),
+            description: debtType === 'I_OWE'
+              ? `Loan Repayment: ${debt.person_name} (Marked Settled)`
+              : `Debt Recovery from: ${debt.person_name} (Marked Settled)`,
+          });
+        } catch (e) {}
+      }
     }
   }
-  return c.redirect('/?toast=Debt+status+updated#debts-card', 303);
+  return c.redirect(`/?toast=${encodeURIComponent(`Debt status updated${syncSummary}`)}#debts-card`, 303);
 });
 
 financeRoutes.post('/debts/delete/:id', async (c) => {

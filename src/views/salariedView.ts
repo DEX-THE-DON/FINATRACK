@@ -815,6 +815,10 @@ export function renderSalariedDashboard(data: {
                                   <span class="px-2 py-0.5 rounded-md text-[10px] font-bold bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-300">
                                       ${escapeHtml(loan.loan_category)}
                                   </span>` : ''}
+                                  ${(() => {
+                                    const sAcc = loan.account_id ? accounts.find((a: any) => String(a.id) === String(loan.account_id)) : null;
+                                    return sAcc ? `<span class="px-2 py-0.5 rounded-md text-[10px] font-bold bg-indigo-50 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">🏦 Synced: ${escapeHtml(sAcc.name)}</span>` : '';
+                                  })()}
                               </div>
                               <h4 class="text-sm font-black text-gray-900 dark:text-white pt-0.5">${escapeHtml(loan.person_name)}</h4>
                               ${loan.description ? `<p class="text-[11px] text-gray-500 dark:text-gray-400">${escapeHtml(loan.description)}</p>` : ''}
@@ -862,6 +866,9 @@ export function renderSalariedDashboard(data: {
                           `}
 
                           <div class="flex items-center gap-1.5">
+                              <button type="button" onclick="document.getElementById('sal-edit-drawer-${safeDomId}').classList.toggle('hidden'); document.getElementById('sal-repay-drawer-${safeDomId}')?.classList.add('hidden')" class="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-indigo-50 dark:bg-indigo-950/60 hover:bg-indigo-100 text-indigo-700 dark:text-indigo-300 transition">
+                                  ✏️ Edit
+                              </button>
                               <form action="/salaried/loans/toggle-status/${encodeURIComponent(String(loan.id))}" method="POST" class="inline">
                                   <button type="submit" class="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 text-gray-700 dark:text-gray-300 transition">
                                       ${isPaid ? '↺ Reopen' : '✓ Mark Paid'}
@@ -880,19 +887,84 @@ export function renderSalariedDashboard(data: {
                           <form action="/salaried/loans/repay/${encodeURIComponent(String(loan.id))}" method="POST" class="space-y-2.5 text-xs">
                               <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
                                   <div>
-                                      <label class="block text-[10px] font-bold text-gray-500 mb-0.5">${isBorrowed ? 'Repayment Amount (Ksh)' : 'Amount Collected (Ksh)'}</label>
-                                      <input type="number" step="any" min="1" name="repayment_amount" value="${Number(loan.monthly_installment) > 0 && Number(loan.monthly_installment) < remainingAmt ? loan.monthly_installment : remainingAmt}" class="w-full p-2 bg-gray-50 dark:bg-gray-800 border border-gray-300 dark:border-gray-700 rounded-lg font-black text-gray-900 dark:text-white" required>
+                                      <label class="block text-[10px] font-bold text-gray-500 mb-0.5">${isBorrowed ? 'Repayment Amount (Ksh — Partial or Full)' : 'Amount Collected (Ksh — Partial or Full)'}</label>
+                                      <input id="sal-repay-amt-${safeDomId}" type="number" step="any" min="1" name="repayment_amount" value="${Number(loan.monthly_installment) > 0 && Number(loan.monthly_installment) < remainingAmt ? loan.monthly_installment : remainingAmt}" class="w-full p-2 bg-gray-50 dark:bg-gray-800 border border-gray-300 dark:border-gray-700 rounded-lg font-black text-gray-900 dark:text-white" required>
+                                      <div class="flex flex-wrap gap-1 mt-1">
+                                          <button type="button" onclick="document.getElementById('sal-repay-amt-${safeDomId}').value='${Math.max(1, Math.round(remainingAmt * 0.25))}'" class="px-1.5 py-0.5 rounded bg-gray-100 dark:bg-gray-800 text-[10px] font-bold">25%</button>
+                                          <button type="button" onclick="document.getElementById('sal-repay-amt-${safeDomId}').value='${Math.max(1, Math.round(remainingAmt * 0.5))}'" class="px-1.5 py-0.5 rounded bg-gray-100 dark:bg-gray-800 text-[10px] font-bold">50%</button>
+                                          <button type="button" onclick="document.getElementById('sal-repay-amt-${safeDomId}').value='500'" class="px-1.5 py-0.5 rounded bg-gray-100 dark:bg-gray-800 text-[10px] font-bold">500</button>
+                                          <button type="button" onclick="document.getElementById('sal-repay-amt-${safeDomId}').value='1000'" class="px-1.5 py-0.5 rounded bg-gray-100 dark:bg-gray-800 text-[10px] font-bold">1,000</button>
+                                          <button type="button" onclick="document.getElementById('sal-repay-amt-${safeDomId}').value='${remainingAmt}'" class="px-1.5 py-0.5 rounded bg-indigo-100 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 text-[10px] font-extrabold">Full</button>
+                                      </div>
                                   </div>
                                   <div>
-                                      <label class="block text-[10px] font-bold text-gray-500 mb-0.5">${isBorrowed ? 'Deduct From Account (Optional)' : 'Deposit Into Account (Optional)'}</label>
+                                      <label class="block text-[10px] font-bold text-gray-500 mb-0.5">${isBorrowed ? '🔴 Debit From Account' : '🟢 Credit Into Account'}</label>
                                       <select name="account_id" class="w-full p-2 bg-gray-50 dark:bg-gray-800 border border-gray-300 dark:border-gray-700 rounded-lg font-bold text-gray-900 dark:text-white">
-                                          <option value="">-- Do Not Sync Account --</option>
-                                          ${accounts.map((a: any) => `<option value="${escapeHtml(a.id)}">${escapeHtml(a.name)} (${formatKes(a.balance)})</option>`).join('')}
+                                          <option value="NONE" ${!loan.account_id ? 'selected' : ''}>-- Cash Only (Do Not Sync Account) --</option>
+                                          ${accounts.map((a: any) => `<option value="${escapeHtml(a.id)}" ${loan.account_id && String(loan.account_id) === String(a.id) ? 'selected' : ''}>${escapeHtml(a.name)} (${formatKes(a.balance)})</option>`).join('')}
                                       </select>
+                                      <p class="text-[10px] text-gray-400 mt-1">${isBorrowed ? 'Selected account will be debited by repayment amount.' : 'Selected account will be credited by collected amount.'}</p>
                                   </div>
                               </div>
                               <button type="submit" class="w-full py-2 rounded-lg font-extrabold text-white ${isBorrowed ? 'bg-rose-600 hover:bg-rose-700' : 'bg-emerald-600 hover:bg-emerald-700'} transition">
-                                  ✓ Confirm ${isBorrowed ? 'Loan Repayment' : 'Credit Collection'}
+                                  ✓ Confirm ${isBorrowed ? 'Loan Repayment (Debit)' : 'Credit Collection (Credit)'}
+                              </button>
+                          </form>
+                      </div>
+
+                      <!-- Inline Edit Loan Drawer -->
+                      <div id="sal-edit-drawer-${safeDomId}" class="hidden pt-3 border-t border-dashed border-indigo-300 dark:border-indigo-800">
+                          <form action="/salaried/loans/edit/${encodeURIComponent(String(loan.id))}" method="POST" class="space-y-2.5 text-xs">
+                              <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                  <div>
+                                      <label class="block text-[10px] font-bold text-gray-500 mb-0.5">Counterparty Name</label>
+                                      <input type="text" name="person_name" value="${escapeHtml(loan.person_name)}" class="w-full p-2 bg-gray-50 dark:bg-gray-800 border border-gray-300 dark:border-gray-700 rounded-lg font-bold" required>
+                                  </div>
+                                  <div>
+                                      <label class="block text-[10px] font-bold text-gray-500 mb-0.5">Category</label>
+                                      <input type="text" name="loan_category" value="${escapeHtml(loan.loan_category || '')}" class="w-full p-2 bg-gray-50 dark:bg-gray-800 border border-gray-300 dark:border-gray-700 rounded-lg font-semibold">
+                                  </div>
+                                  <div>
+                                      <label class="block text-[10px] font-bold text-gray-500 mb-0.5">Type</label>
+                                      <select name="debt_type" class="w-full p-2 bg-gray-50 dark:bg-gray-800 border border-gray-300 dark:border-gray-700 rounded-lg font-bold">
+                                          <option value="I_OWE" ${isBorrowed ? 'selected' : ''}>📉 I Owe (Borrowed)</option>
+                                          <option value="OWED_TO_ME" ${!isBorrowed ? 'selected' : ''}>📈 Owed to Me (Lent)</option>
+                                      </select>
+                                  </div>
+                                  <div>
+                                      <label class="block text-[10px] font-bold text-gray-500 mb-0.5">Due Date</label>
+                                      <input type="date" name="due_at" value="${escapeHtml(String(loan.due_at || '').slice(0, 10))}" class="w-full p-2 bg-gray-50 dark:bg-gray-800 border border-gray-300 dark:border-gray-700 rounded-lg font-semibold" required>
+                                  </div>
+                                  <div>
+                                      <label class="block text-[10px] font-bold text-gray-500 mb-0.5">Principal (Ksh)</label>
+                                      <input type="number" step="any" min="1" name="total_amount" value="${totalAmt}" class="w-full p-2 bg-gray-50 dark:bg-gray-800 border border-gray-300 dark:border-gray-700 rounded-lg font-bold" required>
+                                  </div>
+                                  <div>
+                                      <label class="block text-[10px] font-bold text-indigo-600 dark:text-indigo-400 mb-0.5">Paid So Far (Ksh)</label>
+                                      <input type="number" step="any" min="0" name="paid_amount" value="${paidAmt}" class="w-full p-2 bg-gray-50 dark:bg-gray-800 border border-indigo-400 rounded-lg font-black text-indigo-700 dark:text-indigo-300" required>
+                                  </div>
+                                  <div>
+                                      <label class="block text-[10px] font-bold text-gray-500 mb-0.5">Monthly Checkoff (Optional)</label>
+                                      <input type="number" step="any" min="0" name="monthly_installment" value="${Number(loan.monthly_installment || 0)}" class="w-full p-2 bg-gray-50 dark:bg-gray-800 border border-gray-300 dark:border-gray-700 rounded-lg font-semibold">
+                                  </div>
+                                  <div>
+                                      <label class="block text-[10px] font-bold text-gray-500 mb-0.5">Synced Account</label>
+                                      <select name="account_id" class="w-full p-2 bg-gray-50 dark:bg-gray-800 border border-gray-300 dark:border-gray-700 rounded-lg font-bold">
+                                          <option value="NONE" ${!loan.account_id ? 'selected' : ''}>-- No Synced Account --</option>
+                                          ${accounts.map((a: any) => `<option value="${escapeHtml(a.id)}" ${loan.account_id && String(loan.account_id) === String(a.id) ? 'selected' : ''}>${escapeHtml(a.name)} (${formatKes(a.balance)})</option>`).join('')}
+                                      </select>
+                                  </div>
+                              </div>
+                              <div>
+                                  <label class="block text-[10px] font-bold text-gray-500 mb-0.5">Notes</label>
+                                  <input type="text" name="description" value="${escapeHtml(loan.description || '')}" class="w-full p-2 bg-gray-50 dark:bg-gray-800 border border-gray-300 dark:border-gray-700 rounded-lg">
+                              </div>
+                              <label class="flex items-start gap-2 text-[10px] text-gray-700 dark:text-gray-300 font-semibold cursor-pointer">
+                                  <input type="checkbox" name="sync_account" value="1" checked class="mt-0.5 rounded border-indigo-400 text-indigo-600">
+                                  <span>Sync paid-amount change to selected account (Debit if I owe / Credit if owed to me)</span>
+                              </label>
+                              <button type="submit" class="w-full py-2 rounded-lg font-extrabold text-white bg-indigo-600 hover:bg-indigo-700 transition">
+                                  💾 Save Loan Changes
                               </button>
                           </form>
                       </div>

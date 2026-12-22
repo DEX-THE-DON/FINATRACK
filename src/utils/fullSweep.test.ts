@@ -413,6 +413,177 @@ async function runTests() {
   assert.ok(dexRiderHtml.includes('Checkout Paused'), 'Paywalled Rider Hub must pause checkout when PAYSTACK_SECRET_KEY is not configured');
   console.log('✅ Paystack checkout pause guard & manual reference redemption verified');
 
+  // 8. End-to-end Loan Editing, Partial Payments & Automatic Account Debit/Credit Sync (Finance + Salaried)
+  const loanInit = await app.fetch(new Request('http://localhost/signup'));
+  let loanJar = mergeJar(getSetCookies(loanInit));
+  const loanEmail = `loan-sync-${Date.now()}@example.com`;
+  const loanSignup = await postForm(
+    '/auth/signup',
+    { full_name: 'Loan Tester', email: loanEmail, password: 'StrongPassword123!' },
+    loanJar
+  );
+  loanJar = mergeJar(getSetCookies(loanSignup), loanJar);
+  const loanUser = inMemoryStore.users.find((u: any) => u.email === loanEmail);
+  assert.ok(loanUser, 'Loan test user must exist');
+
+  // Seed linked bank account with Ksh 20,000
+  const loanAccRes = await postForm(
+    '/accounts/create',
+    { name: 'IM Loan Sync Bank', account_type: 'BANK', balance: '20000', interest_rate_p_a: '0' },
+    loanJar
+  );
+  loanJar = mergeJar(getSetCookies(loanAccRes), loanJar);
+  const loanAcc = inMemoryStore.accounts.find((a: any) => a.user_id === loanUser.id && a.name === 'IM Loan Sync Bank');
+  assert.ok(loanAcc, 'Synced bank account must exist');
+
+  // (a) Finance Hub I_OWE (borrowed 5,000 without initial disbursement link, just linked account)
+  const c1 = await postForm(
+    '/debts/create',
+    {
+      debt_type: 'I_OWE',
+      person_name: 'Tala Partial Test',
+      total_amount: '5000',
+      paid_amount: '0',
+      due_at: '2026-12-30',
+      account_id: String(loanAcc.id),
+    },
+    loanJar
+  );
+  loanJar = mergeJar(getSetCookies(c1), loanJar);
+  const talaDebt = inMemoryStore.debts.find((d: any) => d.user_id === loanUser.id && d.person_name === 'Tala Partial Test');
+  assert.ok(talaDebt, 'Tala debt must exist');
+
+  // Verify Finance Hub UI shows Edit button, synced badge & preview strip
+  const finLoanHtml = await (await app.fetch(new Request('http://localhost/', { headers: { Cookie: cookieHeader(loanJar) } }))).text();
+  assert.ok(finLoanHtml.includes('window.toggleDebtEditForm = toggleDebtEditForm'), 'window.toggleDebtEditForm missing on /');
+  assert.ok(finLoanHtml.includes(`id="debt-edit-${talaDebt.id}"`), 'Edit drawer missing for loan on /');
+  assert.ok(finLoanHtml.includes(`id="debt-repay-preview-${talaDebt.id}"`), 'Live Debit/Credit preview strip missing on /');
+  assert.ok(finLoanHtml.includes('Synced: IM Loan Sync Bank'), 'Synced account badge missing on loan card');
+
+  // Partial repay 1,000 -> account DEBITED to 19,000
+  const r1 = await postForm(`/debts/repay/${talaDebt.id}`, { amount: '1000', payment_date: '2026-12-22' }, loanJar);
+  loanJar = mergeJar(getSetCookies(r1), loanJar);
+  assert.strictEqual(inMemoryStore.accounts.find((a: any) => a.id === loanAcc.id)?.balance, 19000, 'I_OWE partial repay must DEBIT synced account to 19,000');
+  assert.strictEqual(inMemoryStore.debts.find((d: any) => d.id === talaDebt.id)?.paid_amount, 1000, 'Tala paid_amount must be 1,000');
+
+  // Edit upward 1,000 -> 2,500 (delta +1,500) -> DEBITED to 17,500
+  const e1 = await postForm(
+    `/debts/edit/${talaDebt.id}`,
+    {
+      person_name: 'Tala Partial Test',
+      debt_type: 'I_OWE',
+      total_amount: '5000',
+      paid_amount: '2500',
+      due_at: '2026-12-30',
+      account_id: String(loanAcc.id),
+      sync_account: '1',
+    },
+    loanJar
+  );
+  loanJar = mergeJar(getSetCookies(e1), loanJar);
+  assert.strictEqual(inMemoryStore.accounts.find((a: any) => a.id === loanAcc.id)?.balance, 17500, 'I_OWE edit upward must DEBIT delta 1,500 to 17,500');
+
+  // Edit downward 2,500 -> 2,000 (delta -500) -> CREDITED back to 18,000 & cookie merge must NOT revert to 2,500
+  const e2 = await postForm(
+    `/debts/edit/${talaDebt.id}`,
+    {
+      person_name: 'Tala Partial Test',
+      debt_type: 'I_OWE',
+      total_amount: '5000',
+      paid_amount: '2000',
+      due_at: '2026-12-30',
+      account_id: String(loanAcc.id),
+      sync_account: '1',
+    },
+    loanJar
+  );
+  loanJar = mergeJar(getSetCookies(e2), loanJar);
+  assert.strictEqual(inMemoryStore.accounts.find((a: any) => a.id === loanAcc.id)?.balance, 18000, 'I_OWE edit downward must CREDIT back +500 to 18,000');
+  assert.strictEqual(inMemoryStore.debts.find((d: any) => d.id === talaDebt.id)?.paid_amount, 2000, 'DB paid_amount must stay corrected at 2,000');
+  const afterDownEditHtml = await (await app.fetch(new Request('http://localhost/', { headers: { Cookie: cookieHeader(loanJar) } }))).text();
+  assert.ok(afterDownEditHtml.includes('value="2000"'), 'Corrected paid_amount 2000 must render in edit form (no cookie clobber)');
+
+  // (b) Finance Hub OWED_TO_ME (borrower owes 4,000)
+  const c2 = await postForm(
+    '/debts/create',
+    {
+      debt_type: 'OWED_TO_ME',
+      person_name: 'Brian Borrower Test',
+      total_amount: '4000',
+      paid_amount: '0',
+      due_at: '2026-12-30',
+      account_id: String(loanAcc.id),
+    },
+    loanJar
+  );
+  loanJar = mergeJar(getSetCookies(c2), loanJar);
+  const brianDebt = inMemoryStore.debts.find((d: any) => d.user_id === loanUser.id && d.person_name === 'Brian Borrower Test');
+  assert.ok(brianDebt, 'Brian borrower debt must exist');
+
+  // Borrower pays a little (1,200) -> CREDITED to 19,200
+  const r2 = await postForm(`/debts/repay/${brianDebt.id}`, { amount: '1200', payment_date: '2026-12-22' }, loanJar);
+  loanJar = mergeJar(getSetCookies(r2), loanJar);
+  assert.strictEqual(inMemoryStore.accounts.find((a: any) => a.id === loanAcc.id)?.balance, 19200, 'OWED_TO_ME partial collection must CREDIT synced account to 19,200');
+
+  // Edit borrower paid 1,200 -> 2,000 (delta +800) -> CREDITED to 20,000
+  const e3 = await postForm(
+    `/debts/edit/${brianDebt.id}`,
+    {
+      person_name: 'Brian Borrower Test',
+      debt_type: 'OWED_TO_ME',
+      total_amount: '4000',
+      paid_amount: '2000',
+      due_at: '2026-12-30',
+      account_id: String(loanAcc.id),
+      sync_account: '1',
+    },
+    loanJar
+  );
+  loanJar = mergeJar(getSetCookies(e3), loanJar);
+  assert.strictEqual(inMemoryStore.accounts.find((a: any) => a.id === loanAcc.id)?.balance, 20000, 'OWED_TO_ME edit upward must CREDIT +800 to 20,000');
+
+  // (c) Salaried Hub loan create, edit & partial repay debit/credit
+  const sc = await postForm(
+    '/salaried/loans/create',
+    {
+      debt_type: 'OWED_TO_ME',
+      loan_category: 'Friend Credit',
+      person_name: 'Salaried Borrower Test',
+      total_amount: '3000',
+      paid_amount: '0',
+      due_at: '2026-12-30',
+      account_id: String(loanAcc.id),
+    },
+    loanJar
+  );
+  loanJar = mergeJar(getSetCookies(sc), loanJar);
+  const salLoan = inMemoryStore.debts.find((d: any) => d.user_id === loanUser.id && d.person_name === 'Salaried Borrower Test');
+  assert.ok(salLoan, 'Salaried loan must exist');
+  const salLoanHtml = await (await app.fetch(new Request('http://localhost/salaried', { headers: { Cookie: cookieHeader(loanJar) } }))).text();
+  assert.ok(salLoanHtml.includes(`id="sal-edit-drawer-${String(salLoan.id).replace(/[^a-zA-Z0-9_-]/g, '')}"`), 'Salaried edit drawer missing');
+
+  const sr = await postForm(`/salaried/loans/repay/${salLoan.id}`, { repayment_amount: '750', payment_date: '2026-12-22' }, loanJar);
+  loanJar = mergeJar(getSetCookies(sr), loanJar);
+  assert.strictEqual(Number(inMemoryStore.accounts.find((a: any) => a.id === loanAcc.id)?.balance), 20750, 'Salaried borrower partial payment must CREDIT to 20,750');
+
+  const se = await postForm(
+    `/salaried/loans/edit/${salLoan.id}`,
+    {
+      person_name: 'Salaried Borrower Test',
+      debt_type: 'OWED_TO_ME',
+      loan_category: 'Friend Credit',
+      total_amount: '3000',
+      paid_amount: '1000',
+      due_at: '2026-12-30',
+      account_id: String(loanAcc.id),
+      sync_account: '1',
+    },
+    loanJar
+  );
+  loanJar = mergeJar(getSetCookies(se), loanJar);
+  assert.strictEqual(Number(inMemoryStore.accounts.find((a: any) => a.id === loanAcc.id)?.balance), 21000, 'Salaried loan edit delta must CREDIT +250 to 21,000');
+
+  console.log('✅ Loan edit, partial payments & synced account Debit/Credit verified across Finance + Salaried hubs');
   console.log('🎉 FULL-HOUSE SWEEP PASSED 100%!');
 }
 
