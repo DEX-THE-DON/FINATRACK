@@ -11,6 +11,7 @@ export function renderRiderDashboard(data: any): string {
     active_bike = null,
     bikes = [],
     rider_logs = [],
+    unsynced_shifts_count = 0,
     notifications = [],
     odometer_config = null,
     strict_saver_config = null,
@@ -117,7 +118,12 @@ export function renderRiderDashboard(data: any): string {
   const saveUnspentLunch = strict_saver_config?.save_unspent_lunch !== false;
 
   // 1. Resolve Linked Savings Account from accounts (Finance Hub)
+  const strictAccNameLower = String(strict_saver_config?.savings_account_name || '').trim().toLowerCase();
   const linkedSavingsAcc = (accounts || []).find((a: any) => String(a.id) === String(strict_saver_config?.savings_account_id || ''))
+    || (accounts || []).find((a: any) => String(a.id) === String(smart_holding_pot?.sourceAccountId || ''))
+    || (strictAccNameLower && strictAccNameLower !== 'strict savings account'
+        ? (accounts || []).find((a: any) => String(a.name || '').trim().toLowerCase() === strictAccNameLower || String(a.name || '').toLowerCase().includes(strictAccNameLower))
+        : null)
     || (accounts || []).find((a: any) => /kcb/i.test(String(a.name || '')))
     || (accounts || []).find((a: any) => ['SAVINGS', 'INVESTMENT', 'MMF'].includes(String(a.account_type || '').toUpperCase()) || /mmf|sacco|lock|save|ziidi/i.test(String(a.name || '')))
     || (accounts || [])[0];
@@ -1363,6 +1369,15 @@ export function renderRiderDashboard(data: any): string {
             if (balanceInput && opt.dataset.balance !== undefined) {
                 balanceInput.value = opt.dataset.balance;
                 STRICT_EXPECTED_ACC_BALANCE = parseFloat(opt.dataset.balance) || 0;
+            }
+            var shiftSel = document.getElementById('shift_earnings_account_select');
+            if (shiftSel && sel.value) {
+                for (var i = 0; i < shiftSel.options.length; i++) {
+                    if (shiftSel.options[i].value === sel.value) {
+                        shiftSel.value = sel.value;
+                        break;
+                    }
+                }
             }
             updateStrictSaverAudit();
         }
@@ -5212,6 +5227,9 @@ export function renderRiderDashboard(data: any): string {
             </script>
 
             <form id="rider-shift-log-form" action="/rider/logs" method="POST" onsubmit="return handleShiftFormSubmit(event)" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                <div id="live-shift-filled-reminder" class="hidden sm:col-span-2 lg:col-span-4 p-3 rounded-xl bg-amber-50 dark:bg-amber-950/60 border border-amber-400/70 text-amber-900 dark:text-amber-200 text-xs font-extrabold">
+                    ⚡ Live Shift totals filled below — tap &quot;Save Shift Record &amp; Sync&quot; to post to Finance Hub &amp; your synced account!
+                </div>
                 <input type="hidden" name="power_type" id="input_power_type" value="${activePowerType}">
                 <input type="hidden" name="paystack_reference" id="shift_paystack_ref" value="">
 
@@ -5458,9 +5476,9 @@ export function renderRiderDashboard(data: any): string {
 
                 <div>
                     <label class="block text-xs font-semibold text-gray-600 dark:text-gray-400 mb-1">Target Account (Sync Income & Expenses with Finance Hub)</label>
-                    <select name="earnings_account_id" class="w-full p-2.5 border dark:border-gray-700 dark:bg-gray-800 rounded-xl text-base sm:text-sm font-medium text-emerald-600">
+                    <select name="earnings_account_id" id="shift_earnings_account_select" class="w-full p-2.5 border dark:border-gray-700 dark:bg-gray-800 rounded-xl text-base sm:text-sm font-medium text-emerald-600">
                         ${accounts.length > 0 ? accounts.map((a: any) => `<option value="${escapeHtml(a.id)}" ${String(savingsAccountId) === String(a.id) ? 'selected' : ''}>${escapeHtml(a.name)} (Bal: Ksh ${Number(a.balance || 0).toLocaleString()} • #${escapeHtml(a.account_number || a.account_type)})</option>`).join('') : '<option value="">-- No Accounts in Finance Hub --</option>'}
-                        <option value="">-- Don't Sync to Any Account --</option>
+                        <option value="NONE">-- Don't Sync to Any Account --</option>
                     </select>
                 </div>
 
@@ -6803,6 +6821,20 @@ export function renderRiderDashboard(data: any): string {
                 </div>
             </div>
 
+            ${unsynced_shifts_count > 0 ? `
+            <div class="mx-4 sm:mx-6 mt-3 p-3.5 rounded-2xl bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-700/80 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2.5 text-xs">
+                <div class="text-amber-900 dark:text-amber-200 font-semibold">
+                    <strong class="font-black">⚠️ ${unsynced_shifts_count} shift${unsynced_shifts_count === 1 ? '' : 's'} not yet posted to Finance Hub &amp; ${escapeHtml(savingsAccountName)}.</strong>
+                    <span class="block text-[11px] opacity-90">Tap once to create Finance transactions and credit your account balance safely (idempotent — won't double-count).</span>
+                </div>
+                <form action="/rider/logs/sync-all" method="POST" class="shrink-0">
+                    <button type="submit" class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white font-black text-xs shadow-sm transition cursor-pointer">
+                        🔄 Sync ${unsynced_shifts_count} Unsynced Shift${unsynced_shifts_count === 1 ? '' : 's'} to Finance Hub &amp; ${escapeHtml(savingsAccountName)}
+                    </button>
+                </form>
+            </div>
+            ` : ''}
+
             ${(() => {
                 const totalShifts = rider_logs.length;
                 const shiftLimit = 5;
@@ -6884,10 +6916,15 @@ export function renderRiderDashboard(data: any): string {
                             </div>
                             ` : ''}
 
-                            <div class="flex items-center justify-between pt-1 border-t border-gray-100 dark:border-gray-800/60">
-                                <button type="button" onclick="shareStintWhatsApp('${escapeHtml(String(l.date || '').replace(/['\\]/g, ''))}', '${escapeHtml(String(l.start_time || '11:00').replace(/['\\]/g, ''))}', '${escapeHtml(String(l.end_time || '22:00').replace(/['\\]/g, ''))}', ${Number(l.shift_hours) || 8}, ${Number(l.trips_completed) || 0}, ${Number(l.total_earned) || 0}, ${Number(l.fuel_cost) || 0}, ${Number(l.food_spent) || 0}, ${Number(l.airtime_spent) || 0}, ${Number(l.misc_expenses) || 0}, ${Number(netShiftRemittance) || 0}, '${escapeHtml(String(l.power_type || 'PETROL').replace(/['\\]/g, ''))}', '${escapeHtml(String(active_bike ? active_bike.plate_number : '').replace(/['\\]/g, ''))}')" class="px-2.5 py-1 bg-emerald-50 dark:bg-emerald-950/60 hover:bg-emerald-100 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/60 rounded-lg text-xs font-bold transition flex items-center gap-1 active:scale-95">
-                                    <span>📲 Share Stint</span>
-                                </button>
+                            <div class="flex items-center justify-between gap-2 flex-wrap pt-1 border-t border-gray-100 dark:border-gray-800/60">
+                                <div class="flex items-center gap-1.5 flex-wrap">
+                                    ${l.finance_synced
+                                      ? `<span class="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/60">✅ Synced${l.synced_account_name ? ' • ' + escapeHtml(l.synced_account_name) : ''}</span>`
+                                      : `<form action="/rider/logs/sync/${escapeHtml(l.id)}" method="POST" class="inline"><button type="submit" class="px-2 py-0.5 bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-full text-[10px] font-black transition active:scale-95 cursor-pointer">🔄 Sync to Finance</button></form>`}
+                                    <button type="button" onclick="shareStintWhatsApp('${escapeHtml(String(l.date || '').replace(/['\\]/g, ''))}', '${escapeHtml(String(l.start_time || '11:00').replace(/['\\]/g, ''))}', '${escapeHtml(String(l.end_time || '22:00').replace(/['\\]/g, ''))}', ${Number(l.shift_hours) || 8}, ${Number(l.trips_completed) || 0}, ${Number(l.total_earned) || 0}, ${Number(l.fuel_cost) || 0}, ${Number(l.food_spent) || 0}, ${Number(l.airtime_spent) || 0}, ${Number(l.misc_expenses) || 0}, ${Number(netShiftRemittance) || 0}, '${escapeHtml(String(l.power_type || 'PETROL').replace(/['\\]/g, ''))}', '${escapeHtml(String(active_bike ? active_bike.plate_number : '').replace(/['\\]/g, ''))}')" class="px-2.5 py-1 bg-emerald-50 dark:bg-emerald-950/60 hover:bg-emerald-100 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/60 rounded-lg text-xs font-bold transition flex items-center gap-1 active:scale-95">
+                                        <span>📲 Share Stint</span>
+                                    </button>
+                                </div>
                                 <form action="/rider/logs/delete/${escapeHtml(l.id)}" method="POST" onsubmit="return confirm('Delete shift log?');">
                                     <button type="submit" class="text-rose-400 hover:text-rose-600 font-bold text-xs p-1">Delete ✕</button>
                                 </form>
@@ -6950,13 +6987,18 @@ export function renderRiderDashboard(data: any): string {
                                 </td>
                                 <td class="p-4 font-extrabold text-blue-600 dark:text-blue-400 convertible-amount" data-kes="${netShiftRemittance}">Ksh ${netShiftRemittance.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})}</td>
                                 <td class="p-4 text-center">
-                                    <div class="flex items-center justify-center gap-1.5">
-                                        <button type="button" onclick="shareStintWhatsApp('${escapeHtml(String(l.date || '').replace(/['\\]/g, ''))}', '${escapeHtml(String(l.start_time || '11:00').replace(/['\\]/g, ''))}', '${escapeHtml(String(l.end_time || '22:00').replace(/['\\]/g, ''))}', ${Number(l.shift_hours) || 8}, ${Number(l.trips_completed) || 0}, ${Number(l.total_earned) || 0}, ${Number(l.fuel_cost) || 0}, ${Number(l.food_spent) || 0}, ${Number(l.airtime_spent) || 0}, ${Number(l.misc_expenses) || 0}, ${Number(netShiftRemittance) || 0}, '${escapeHtml(String(l.power_type || 'PETROL').replace(/['\\]/g, ''))}', '${escapeHtml(String(active_bike ? active_bike.plate_number : '').replace(/['\\]/g, ''))}')" class="p-1.5 bg-emerald-50 dark:bg-emerald-950/60 hover:bg-emerald-100 dark:hover:bg-emerald-900 text-emerald-600 dark:text-emerald-400 rounded-lg text-xs font-bold transition active:scale-95 shadow-2xs" title="Share Stint to WhatsApp">
-                                            <span>📲</span>
-                                        </button>
-                                        <form action="/rider/logs/delete/${escapeHtml(l.id)}" method="POST" onsubmit="return confirm('Delete shift log?');">
-                                            <button type="submit" class="text-rose-500 hover:text-rose-700 font-bold p-1 text-xs">Delete</button>
-                                        </form>
+                                    <div class="flex flex-col items-center gap-1">
+                                        ${l.finance_synced
+                                          ? `<span class="text-[9px] font-extrabold px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/60 whitespace-nowrap">✅ Synced${l.synced_account_name ? ' • ' + escapeHtml(l.synced_account_name) : ''}</span>`
+                                          : `<form action="/rider/logs/sync/${escapeHtml(l.id)}" method="POST" class="inline"><button type="submit" class="px-2 py-0.5 bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-full text-[9px] font-black transition active:scale-95 whitespace-nowrap cursor-pointer">🔄 Sync to Finance</button></form>`}
+                                        <div class="flex items-center justify-center gap-1.5">
+                                            <button type="button" onclick="shareStintWhatsApp('${escapeHtml(String(l.date || '').replace(/['\\]/g, ''))}', '${escapeHtml(String(l.start_time || '11:00').replace(/['\\]/g, ''))}', '${escapeHtml(String(l.end_time || '22:00').replace(/['\\]/g, ''))}', ${Number(l.shift_hours) || 8}, ${Number(l.trips_completed) || 0}, ${Number(l.total_earned) || 0}, ${Number(l.fuel_cost) || 0}, ${Number(l.food_spent) || 0}, ${Number(l.airtime_spent) || 0}, ${Number(l.misc_expenses) || 0}, ${Number(netShiftRemittance) || 0}, '${escapeHtml(String(l.power_type || 'PETROL').replace(/['\\]/g, ''))}', '${escapeHtml(String(active_bike ? active_bike.plate_number : '').replace(/['\\]/g, ''))}')" class="p-1.5 bg-emerald-50 dark:bg-emerald-950/60 hover:bg-emerald-100 dark:hover:bg-emerald-900 text-emerald-600 dark:text-emerald-400 rounded-lg text-xs font-bold transition active:scale-95 shadow-2xs" title="Share Stint to WhatsApp">
+                                                <span>📲</span>
+                                            </button>
+                                            <form action="/rider/logs/delete/${escapeHtml(l.id)}" method="POST" onsubmit="return confirm('Delete shift log?');">
+                                                <button type="submit" class="text-rose-500 hover:text-rose-700 font-bold p-1 text-xs">Delete</button>
+                                            </form>
+                                        </div>
                                     </div>
                                 </td>
                             </tr>`;
@@ -7855,8 +7897,16 @@ export function renderRiderDashboard(data: any): string {
             renderLiveShift();
 
             var formEl = document.getElementById('rider-shift-log-form');
+            var reminderEl = document.getElementById('live-shift-filled-reminder');
+            if (reminderEl) {
+                reminderEl.classList.remove('hidden');
+            }
             if (formEl && formEl.scrollIntoView) {
                 formEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            }
+            var saveBtn = document.getElementById('btn-save-shift');
+            if (saveBtn && saveBtn.focus) {
+                setTimeout(function() { saveBtn.focus(); }, 300);
             }
         }
 

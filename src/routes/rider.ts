@@ -114,8 +114,42 @@ export function getSavedRiderLogs(c: any): any[] {
 
 export function saveRiderLogsCookie(c: any, logs: any[]): void {
   try {
-    const trimmed = (logs || []).slice(0, 40);
-    setCookie(c, 'finatrack_rider_logs', encodeURIComponent(JSON.stringify(trimmed)), buildCookieOptions(c, {
+    const compact = (logs || []).slice(0, 12).map((l: any) => ({
+      id: l.id,
+      bike_id: l.bike_id ?? null,
+      power_type: l.power_type || 'PETROL',
+      date: l.date,
+      start_time: l.start_time ?? null,
+      end_time: l.end_time ?? null,
+      shift_hours: Number(l.shift_hours || 0),
+      trips_completed: Number(l.trips_completed || 0),
+      kilometers: Number(l.kilometers || 0),
+      total_earned: Number(l.total_earned || 0),
+      fuel_station: l.fuel_station || 'RUBIS',
+      fuel_litres: Number(l.fuel_litres || 0),
+      swaps_count: Number(l.swaps_count || 0),
+      fuel_cost: Number(l.fuel_cost || 0),
+      food_spent: Number(l.food_spent || 0),
+      airtime_spent: Number(l.airtime_spent || 0),
+      maintenance_cost: Number(l.maintenance_cost || 0),
+      misc_expenses: Number(l.misc_expenses || 0),
+      earnings_account_id: l.earnings_account_id ?? null,
+      expense_account_id: l.expense_account_id ?? null,
+      channel: l.channel || 'ALL',
+      ...(Number(l.uber_earned || 0) > 0 ? { uber_earned: Number(l.uber_earned) } : {}),
+      ...(Number(l.bolt_earned || 0) > 0 ? { bolt_earned: Number(l.bolt_earned) } : {}),
+      ...(Number(l.glovo_earned || 0) > 0 ? { glovo_earned: Number(l.glovo_earned) } : {}),
+      ...(Number(l.faras_earned || 0) > 0 ? { faras_earned: Number(l.faras_earned) } : {}),
+      ...(Number(l.yego_earned || 0) > 0 ? { yego_earned: Number(l.yego_earned) } : {}),
+      ...(Number(l.little_earned || 0) > 0 ? { little_earned: Number(l.little_earned) } : {}),
+      ...(Number(l.direct_cash_earned || 0) > 0 ? { direct_cash_earned: Number(l.direct_cash_earned) } : {}),
+      ...(Number(l.cash_in_hand || 0) > 0 ? { cash_in_hand: Number(l.cash_in_hand) } : {}),
+      ...(Number(l.app_wallet_balance || 0) > 0 ? { app_wallet_balance: Number(l.app_wallet_balance) } : {}),
+    }));
+    while (compact.length > 0 && encodeURIComponent(JSON.stringify(compact)).length > 3200) {
+      compact.pop();
+    }
+    setCookie(c, 'finatrack_rider_logs', encodeURIComponent(JSON.stringify(compact)), buildCookieOptions(c, {
       maxAge: 60 * 60 * 24 * 365,
       httpOnly: true,
     }));
@@ -149,6 +183,386 @@ export function resolveEffectiveRiderLogs(c: any, dbLogs: any[]): any[] {
   return Array.from(merged.values()).sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
 }
 
+export function findShiftLinkedTransaction(log: any, existingTxs: any[] = []): any | null {
+  if (!log || !log.id) return null;
+  const logIdStr = String(log.id);
+  const logDate = String(log.date || '').slice(0, 10);
+  const gross = Number(log.total_earned || 0);
+  const bracketTag = `[${logIdStr}]`;
+
+  for (const t of (existingTxs || [])) {
+    if (!t) continue;
+    if (t.rider_log_id && String(t.rider_log_id) === logIdStr) return t;
+    const desc = String(t.description || '');
+    if (desc.includes(bracketTag) || desc.includes(logIdStr)) return t;
+    if (
+      gross > 0 &&
+      logDate &&
+      String(t.date || '').slice(0, 10) === logDate &&
+      t.transaction_type === 'INCOME' &&
+      Number(t.amount || 0) === gross &&
+      String(t.category || '').includes('Rider')
+    ) {
+      return t;
+    }
+  }
+  return null;
+}
+
+export function doesShiftHaveSyncedTransaction(log: any, existingTxs: any[] = []): boolean {
+  return Boolean(findShiftLinkedTransaction(log, existingTxs));
+}
+
+function isUuidString(val: any): boolean {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(val || ''));
+}
+
+export function extractMissingColumnFromPgrst204(error: any): string | null {
+  if (!error) return null;
+  const msg = String(error.message || error.details || '');
+  const m = msg.match(/['"]([^'"]+)['"]\s+column/i) || msg.match(/column\s+['"]?([a-zA-Z0-9_]+)['"]?\s+of/i);
+  return m ? m[1] : null;
+}
+
+export async function resolveVerifiedTargetAccount(
+  supabase: any,
+  userId: string | null,
+  options: {
+    explicitAccId?: string | null;
+    strictCfg?: StrictSaverConfig | null;
+    holdingPotAccId?: string | null;
+  } = {}
+): Promise<any | null> {
+  const explicitRaw = options.explicitAccId !== undefined && options.explicitAccId !== null
+    ? String(options.explicitAccId).trim()
+    : '';
+  if (explicitRaw.toUpperCase() === 'NONE') {
+    return null;
+  }
+
+  let allAccs: any[] = [];
+  try {
+    const { data } = await scopeQueryByOwner(supabase.from('accounts').select('*'), userId).order('created_at', { ascending: true });
+    allAccs = Array.isArray(data) ? data : [];
+  } catch (e) {
+    allAccs = [];
+  }
+  if (allAccs.length === 0) return null;
+
+  // 1. Explicit account ID (if it actually exists & belongs to user)
+  if (explicitRaw) {
+    const hit = allAccs.find((a: any) => String(a.id) === explicitRaw);
+    if (hit) return hit;
+  }
+
+  // 2. Strict Saver linked account ID
+  const strictAccId = String(options.strictCfg?.savings_account_id || '').trim();
+  if (strictAccId) {
+    const hit = allAccs.find((a: any) => String(a.id) === strictAccId);
+    if (hit) return hit;
+  }
+
+  // 3. Holding Pot source account ID
+  const potAccId = String(options.holdingPotAccId || '').trim();
+  if (potAccId) {
+    const hit = allAccs.find((a: any) => String(a.id) === potAccId);
+    if (hit) return hit;
+  }
+
+  // 4. Case-insensitive name match on strictCfg.savings_account_name
+  const strictAccName = String(options.strictCfg?.savings_account_name || '').trim();
+  if (strictAccName && strictAccName.toLowerCase() !== 'strict savings account') {
+    const targetLower = strictAccName.toLowerCase();
+    const hit = allAccs.find((a: any) => String(a.name || '').trim().toLowerCase() === targetLower)
+      || allAccs.find((a: any) => String(a.name || '').toLowerCase().includes(targetLower));
+    if (hit) return hit;
+  }
+
+  // 5. Primary fallback: M-Pesa/MOBILE account, else first account
+  const primary = allAccs.find((a: any) => String(a.account_type || '').toUpperCase() === 'MOBILE' || /pesa/i.test(String(a.name || '')))
+    || allAccs[0]
+    || null;
+  return primary;
+}
+
+export async function insertRiderLogResilient(
+  supabase: any,
+  payload: Record<string, any>
+): Promise<{ data: any; error: any }> {
+  const workingPayload: Record<string, any> = { ...payload };
+  let lastError: any = null;
+
+  for (let attempt = 0; attempt < 6; attempt++) {
+    try {
+      const { data, error } = await supabase.from('rider_logs').insert(workingPayload).select().single();
+      if (!error && data) return { data, error: null };
+      lastError = error;
+      if (error && error.code === 'PGRST204') {
+        const missingCol = extractMissingColumnFromPgrst204(error);
+        if (missingCol && Object.prototype.hasOwnProperty.call(workingPayload, missingCol)) {
+          delete workingPayload[missingCol];
+          continue;
+        }
+        let strippedAny = false;
+        for (const fallbackCol of ['power_type', 'swaps_count', 'earnings_account_id', 'expense_account_id']) {
+          if (Object.prototype.hasOwnProperty.call(workingPayload, fallbackCol)) {
+            delete workingPayload[fallbackCol];
+            strippedAny = true;
+          }
+        }
+        if (strippedAny) continue;
+      }
+      return { data: null, error: lastError };
+    } catch (e) {
+      lastError = e;
+      return { data: null, error: lastError };
+    }
+  }
+  return { data: null, error: lastError };
+}
+
+export function buildShiftTransactionsPayload(
+  log: any,
+  targetAccId: string | null,
+  userId: string | null,
+  channelTag = '',
+  stintCount = 1
+): any[] {
+  if (!log || !log.id) return [];
+  const logIdStr = String(log.id);
+  const logDate = String(log.date || new Date().toISOString().slice(0, 10)).slice(0, 10);
+  const shiftHours = Number(log.shift_hours || 8);
+  const powerType = String(log.power_type || 'PETROL').toUpperCase();
+  const fuelStation = String(log.fuel_station || (powerType === 'ELECTRIC' ? 'SPIRO' : 'RUBIS'));
+  const totalEarnedKes = Number(log.total_earned || 0);
+  const fuelCostKes = Number(log.fuel_cost || 0);
+  const foodSpentKes = Number(log.food_spent || 0);
+  const airtimeSpentKes = Number(log.airtime_spent || 0);
+  const maintCostKes = Number(log.maintenance_cost || 0);
+  const miscExpensesKes = Number(log.misc_expenses || 0);
+  const isLogIdUuid = isUuidString(logIdStr);
+  const ownerPatch = userId ? { user_id: userId } : {};
+  const linkPatch = isLogIdUuid ? { rider_log_id: logIdStr } : {};
+
+  const txInserts: any[] = [];
+
+  if (totalEarnedKes > 0) {
+    txInserts.push({
+      ...ownerPatch,
+      account_id: targetAccId,
+      transaction_type: 'INCOME',
+      category: 'Rider & Boda Deliveries',
+      amount: totalEarnedKes,
+      description: `Fleet & Ride-Hail Gross Revenue${channelTag} (${logDate} • ${shiftHours}h shift${stintCount > 1 ? ` • ${stintCount} stints` : ''}) [${logIdStr}]`,
+      ...linkPatch,
+      date: logDate,
+    });
+  }
+
+  if (fuelCostKes > 0) {
+    const energyCategory = powerType === 'ELECTRIC' ? 'EV Battery Swap & Charging' : 'Fuel & Petrol';
+    const energyLabel = powerType === 'ELECTRIC' ? `EV Battery Swap (${fuelStation || 'Station'})` : `Fuel & Petrol (${fuelStation || 'Station'})`;
+    txInserts.push({
+      ...ownerPatch,
+      account_id: targetAccId,
+      transaction_type: 'EXPENSE',
+      category: energyCategory,
+      amount: fuelCostKes,
+      description: `Rider Shift: ${energyLabel} [${logIdStr}]`,
+      ...linkPatch,
+      date: logDate,
+    });
+  }
+
+  if (foodSpentKes > 0) {
+    txInserts.push({
+      ...ownerPatch,
+      account_id: targetAccId,
+      transaction_type: 'EXPENSE',
+      category: 'Food & Groceries',
+      amount: foodSpentKes,
+      description: `Rider Shift: Food & Lunch (${logDate}) [${logIdStr}]`,
+      ...linkPatch,
+      date: logDate,
+    });
+  }
+
+  if (airtimeSpentKes > 0) {
+    txInserts.push({
+      ...ownerPatch,
+      account_id: targetAccId,
+      transaction_type: 'EXPENSE',
+      category: 'Airtime & Data Bundles',
+      amount: airtimeSpentKes,
+      description: `Rider Shift: Airtime & Delivery App Data (${logDate}) [${logIdStr}]`,
+      ...linkPatch,
+      date: logDate,
+    });
+  }
+
+  if (maintCostKes > 0) {
+    txInserts.push({
+      ...ownerPatch,
+      account_id: targetAccId,
+      transaction_type: 'EXPENSE',
+      category: 'Bike Maintenance & Repairs',
+      amount: maintCostKes,
+      description: `Rider Shift: Bike Maintenance & Spares (${logDate}) [${logIdStr}]`,
+      ...linkPatch,
+      date: logDate,
+    });
+  }
+
+  if (miscExpensesKes > 0) {
+    txInserts.push({
+      ...ownerPatch,
+      account_id: targetAccId,
+      transaction_type: 'EXPENSE',
+      category: 'Daily Upkeep & Misc',
+      amount: miscExpensesKes,
+      description: `Rider Shift: Parking, Puncture & Daily Upkeep (${logDate}) [${logIdStr}]`,
+      ...linkPatch,
+      date: logDate,
+    });
+  }
+
+  return txInserts;
+}
+
+export async function insertShiftTransactionsResilient(
+  supabase: any,
+  txRows: any[]
+): Promise<{ inserted: boolean; count: number; error: any }> {
+  if (!txRows || txRows.length === 0) {
+    return { inserted: true, count: 0, error: null };
+  }
+  let workingRows = txRows.map((r) => ({ ...r }));
+  let lastError: any = null;
+
+  for (let attempt = 0; attempt < 5; attempt++) {
+    try {
+      const { error } = await supabase.from('transactions').insert(workingRows);
+      if (!error) {
+        return { inserted: true, count: workingRows.length, error: null };
+      }
+      lastError = error;
+      if (attempt === 0 && workingRows.some((r) => Object.prototype.hasOwnProperty.call(r, 'rider_log_id'))) {
+        workingRows = workingRows.map(({ rider_log_id, ...rest }) => rest);
+        continue;
+      }
+      if (error && error.code === 'PGRST204') {
+        const missingCol = extractMissingColumnFromPgrst204(error);
+        if (missingCol && workingRows.some((r) => Object.prototype.hasOwnProperty.call(r, missingCol))) {
+          workingRows = workingRows.map((r) => {
+            const copy = { ...r };
+            delete copy[missingCol];
+            return copy;
+          });
+          continue;
+        }
+      }
+      console.error('Failed to insert shift transactions:', lastError);
+      return { inserted: false, count: 0, error: lastError };
+    } catch (e) {
+      lastError = e;
+      console.error('Failed to insert shift transactions:', e);
+      return { inserted: false, count: 0, error: lastError };
+    }
+  }
+  return { inserted: false, count: 0, error: lastError };
+}
+
+export async function syncSingleShiftToFinance(params: {
+  supabase: any;
+  userId: string | null;
+  log: any;
+  targetAcc: any | null;
+  existingTxs?: any[];
+  channelTag?: string;
+  stintCount?: number;
+  overrideTotals?: {
+    total_earned?: number;
+    fuel_cost?: number;
+    food_spent?: number;
+    airtime_spent?: number;
+    maintenance_cost?: number;
+    misc_expenses?: number;
+  };
+}): Promise<{
+  alreadySynced: boolean;
+  txInserted: boolean;
+  txCount: number;
+  accountUpdated: boolean;
+  targetAcc: any | null;
+  newBalance: number | null;
+  error: any;
+}> {
+  const { supabase, userId, log, targetAcc, existingTxs = [], channelTag = '', stintCount = 1, overrideTotals } = params;
+  if (!log || !log.id) {
+    return { alreadySynced: false, txInserted: false, txCount: 0, accountUpdated: false, targetAcc, newBalance: targetAcc ? Number(targetAcc.balance || 0) : null, error: new Error('Invalid shift log') };
+  }
+
+  if (doesShiftHaveSyncedTransaction(log, existingTxs)) {
+    return {
+      alreadySynced: true,
+      txInserted: false,
+      txCount: 0,
+      accountUpdated: false,
+      targetAcc,
+      newBalance: targetAcc ? Number(targetAcc.balance || 0) : null,
+      error: null,
+    };
+  }
+
+  const effectiveLog = overrideTotals ? { ...log, ...overrideTotals } : log;
+  const targetAccId = targetAcc?.id ? String(targetAcc.id) : null;
+  const txRows = buildShiftTransactionsPayload(effectiveLog, targetAccId, userId, channelTag, stintCount);
+  const txRes = await insertShiftTransactionsResilient(supabase, txRows);
+
+  const totalEarnedKes = Number(effectiveLog.total_earned || 0);
+  const totalExpensesKes = toDecimal(effectiveLog.fuel_cost || 0)
+    .plus(effectiveLog.food_spent || 0)
+    .plus(effectiveLog.maintenance_cost || 0)
+    .plus(effectiveLog.airtime_spent || 0)
+    .plus(effectiveLog.misc_expenses || 0)
+    .toNumber();
+  const netDelta = toDecimal(totalEarnedKes).minus(totalExpensesKes).toNumber();
+
+  let accountUpdated = false;
+  let newBalance: number | null = targetAcc ? Number(targetAcc.balance || 0) : null;
+  let accErr: any = null;
+
+  if (targetAcc && targetAccId && txRes.inserted) {
+    const computedBal = toDecimal(targetAcc.balance || 0).plus(netDelta).toDecimalPlaces(2).toNumber();
+    try {
+      const { error } = await scopeQueryByOwner(
+        supabase.from('accounts').update({ balance: computedBal }).eq('id', targetAccId),
+        userId
+      );
+      if (!error) {
+        accountUpdated = true;
+        newBalance = computedBal;
+      } else {
+        accErr = error;
+        console.error('Failed to update target account balance for rider shift:', error);
+      }
+    } catch (e) {
+      accErr = e;
+      console.error('Failed to update target account balance for rider shift:', e);
+    }
+  }
+
+  return {
+    alreadySynced: false,
+    txInserted: txRes.inserted,
+    txCount: txRes.count,
+    accountUpdated,
+    targetAcc,
+    newBalance,
+    error: txRes.error || accErr || null,
+  };
+}
+
 export function reconcileRiderShiftLogsWithTransactions(riderLogs: any[] = [], existingTxs: any[] = []): any[] {
   const syncedTxs = [...(existingTxs || [])];
   for (const log of (riderLogs || [])) {
@@ -161,15 +575,9 @@ export function reconcileRiderShiftLogsWithTransactions(riderLogs: any[] = [], e
     const airtime = Number(log.airtime_spent || 0);
     const maint = Number(log.maintenance_cost || 0);
     const misc = Number(log.misc_expenses || 0);
+    const linkedAccId = log.earnings_account_id ? String(log.earnings_account_id) : null;
 
-    // Check if this shift already has transactions in `syncedTxs`
-    const hasLinkedTx = syncedTxs.some((t: any) =>
-      (t.rider_log_id && String(t.rider_log_id) === logIdStr) ||
-      (String(t.date || '').slice(0, 10) === logDate &&
-        ((gross > 0 && t.transaction_type === 'INCOME' && Number(t.amount || 0) === gross && String(t.category || '').includes('Rider')) ||
-         String(t.description || '').includes(logIdStr)))
-    );
-    if (hasLinkedTx) continue;
+    if (doesShiftHaveSyncedTransaction(log, syncedTxs)) continue;
 
     const powerType = String(log.power_type || 'PETROL').toUpperCase();
     const station = String(log.fuel_station || (powerType === 'ELECTRIC' ? 'SPIRO' : 'RUBIS'));
@@ -177,7 +585,7 @@ export function reconcileRiderShiftLogsWithTransactions(riderLogs: any[] = [], e
     if (gross > 0) {
       syncedTxs.unshift({
         id: `shift-inc-${logIdStr}`,
-        account_id: null,
+        account_id: linkedAccId,
         transaction_type: 'INCOME',
         category: 'Rider & Boda Deliveries',
         amount: gross,
@@ -190,7 +598,7 @@ export function reconcileRiderShiftLogsWithTransactions(riderLogs: any[] = [], e
     if (fuel > 0) {
       syncedTxs.unshift({
         id: `shift-fuel-${logIdStr}`,
-        account_id: null,
+        account_id: linkedAccId,
         transaction_type: 'EXPENSE',
         category: powerType === 'ELECTRIC' ? 'EV Battery Swap & Charging' : 'Fuel & Petrol',
         amount: fuel,
@@ -203,7 +611,7 @@ export function reconcileRiderShiftLogsWithTransactions(riderLogs: any[] = [], e
     if (food > 0) {
       syncedTxs.unshift({
         id: `shift-food-${logIdStr}`,
-        account_id: null,
+        account_id: linkedAccId,
         transaction_type: 'EXPENSE',
         category: 'Food & Groceries',
         amount: food,
@@ -216,7 +624,7 @@ export function reconcileRiderShiftLogsWithTransactions(riderLogs: any[] = [], e
     if (airtime > 0) {
       syncedTxs.unshift({
         id: `shift-air-${logIdStr}`,
-        account_id: null,
+        account_id: linkedAccId,
         transaction_type: 'EXPENSE',
         category: 'Airtime & Data Bundles',
         amount: airtime,
@@ -229,7 +637,7 @@ export function reconcileRiderShiftLogsWithTransactions(riderLogs: any[] = [], e
     if (maint > 0) {
       syncedTxs.unshift({
         id: `shift-maint-${logIdStr}`,
-        account_id: null,
+        account_id: linkedAccId,
         transaction_type: 'EXPENSE',
         category: 'Bike Maintenance & Repairs',
         amount: maint,
@@ -242,7 +650,7 @@ export function reconcileRiderShiftLogsWithTransactions(riderLogs: any[] = [], e
     if (misc > 0) {
       syncedTxs.unshift({
         id: `shift-misc-${logIdStr}`,
-        account_id: null,
+        account_id: linkedAccId,
         transaction_type: 'EXPENSE',
         category: 'Daily Upkeep & Misc',
         amount: misc,
@@ -383,10 +791,18 @@ export function getStrictSaverConfig(c: any, activeBike?: any, cloudConfig?: Rec
   try {
     const raw = getCookie(c, 'finatrack_strict_saver') || '';
     const cookieParsed = raw ? JSON.parse(decodeURIComponent(raw)) : {};
-    const parsed = {
+    const parsed: Record<string, any> = {
       ...(cloudConfig && typeof cloudConfig === 'object' ? cloudConfig : {}),
-      ...(cookieParsed && typeof cookieParsed === 'object' ? cookieParsed : {}),
     };
+    if (cookieParsed && typeof cookieParsed === 'object') {
+      for (const [k, v] of Object.entries(cookieParsed)) {
+        if (v === undefined || v === null) continue;
+        if (typeof v === 'string' && v.trim() === '' && typeof parsed[k] === 'string' && parsed[k].trim() !== '') {
+          continue;
+        }
+        parsed[k] = v;
+      }
+    }
     if (Object.keys(parsed).length > 0) {
       if (typeof parsed.net_floor_kes === 'number' && parsed.net_floor_kes > 0) {
         netFloor = parsed.net_floor_kes;
@@ -943,13 +1359,23 @@ riderRoutes.post('/rider/logs', async (c) => {
   const rawAirtime = parseFloat(String(body['airtime_spent'] || '0.0')) || 0.0;
   const rawMisc = parseFloat(String(body['misc_expenses'] || '0.0')) || 0.0;
 
-  const strictCfg = getStrictSaverConfig(c);
-  let earningsAccId = body['earnings_account_id'] !== undefined ? String(body['earnings_account_id']).trim() : null;
-  // If omitted or not explicitly cleared, default to strict saver's savings_account_id
-  if (!earningsAccId && strictCfg.savings_account_id) {
-    earningsAccId = strictCfg.savings_account_id;
-  }
-  const expenseAccId = body['expense_account_id'] ? String(body['expense_account_id']).trim() : null;
+  const [cloudPrefs, { config: holdingPotCfg }] = await Promise.all([
+    loadUserPreferences(supabase, userId),
+    resolveEffectiveBatchPot(c, supabase, userId),
+  ]);
+  const strictCfg = getStrictSaverConfig(c, undefined, cloudPrefs?.strict_saver_json);
+  const rawEarningsAccId = body['earnings_account_id'] !== undefined ? String(body['earnings_account_id']).trim() : null;
+  const rawExpenseAccId = body['expense_account_id'] ? String(body['expense_account_id']).trim() : null;
+  const userExplicitlySkippedAccount = rawEarningsAccId !== null && rawEarningsAccId.toUpperCase() === 'NONE';
+  const verifiedTargetAcc = userExplicitlySkippedAccount
+    ? null
+    : await resolveVerifiedTargetAccount(supabase, userId, {
+        explicitAccId: rawEarningsAccId || rawExpenseAccId,
+        strictCfg,
+        holdingPotAccId: holdingPotCfg?.source_account_id,
+      });
+  const earningsAccId = verifiedTargetAcc ? String(verifiedTargetAcc.id) : null;
+  const expenseAccId = rawExpenseAccId && verifiedTargetAcc ? earningsAccId : null;
 
   // Optional Platform Split & Cash-in-Hand vs App Wallet Reconciliation
   const uberEarned = Math.max(0, parseFloat(String(body['uber_earned'] || '0')) || 0);
@@ -1013,6 +1439,7 @@ riderRoutes.post('/rider/logs', async (c) => {
     .toNumber();
 
   let primaryLogId: string | null = null;
+  let primaryLogRecord: any = null;
   const savedCookieLogs = getSavedRiderLogs(c);
 
   if (parsedStints.length > 1) {
@@ -1048,17 +1475,12 @@ riderRoutes.post('/rider/logs', async (c) => {
       };
       if (userId) stintPayload.user_id = userId;
 
-      let stintRes: any = null;
-      try {
-        const { data } = await supabase.from('rider_logs').insert(stintPayload).select().single();
-        stintRes = data;
-      } catch (e) {}
-      if (!stintRes) {
-        stintRes = { id: `shift-${Date.now()}-${i}`, ...stintPayload };
-      }
+      const { data: stintData } = await insertRiderLogResilient(supabase, stintPayload);
+      const stintRes = stintData || { id: `shift-${Date.now()}-${i}`, ...stintPayload };
       savedCookieLogs.unshift({ ...stintRes, ...(i === 0 ? platformMeta : { channel }) });
       if (stintRes && !primaryLogId) {
         primaryLogId = stintRes.id;
+        primaryLogRecord = stintRes;
       }
     }
   } else {
@@ -1088,23 +1510,14 @@ riderRoutes.post('/rider/logs', async (c) => {
       insertPayload.user_id = userId;
     }
 
-    let newLog: any = null;
-    try {
-      let { data, error } = await supabase.from('rider_logs').insert(insertPayload).select().single();
-      if (error && error.code === 'PGRST204') {
-        delete insertPayload.power_type;
-        delete insertPayload.swaps_count;
-        const retryRes = await supabase.from('rider_logs').insert(insertPayload).select().single();
-        data = retryRes.data;
-      }
-      newLog = data;
-    } catch (e) {}
-
-    if (!newLog) {
-      newLog = { id: `shift-${Date.now()}`, ...insertPayload, power_type: powerType, swaps_count: swapsCount };
+    const { data: insertedLog, error: logInsertErr } = await insertRiderLogResilient(supabase, insertPayload);
+    if (logInsertErr) {
+      console.error('Failed to insert rider_logs row:', logInsertErr);
     }
+    const newLog = insertedLog || { id: `shift-${Date.now()}`, ...insertPayload, power_type: powerType, swaps_count: swapsCount };
     savedCookieLogs.unshift({ ...newLog, ...platformMeta });
-    if (newLog) primaryLogId = newLog.id;
+    primaryLogId = newLog.id;
+    primaryLogRecord = newLog;
   }
 
   saveRiderLogsCookie(c, savedCookieLogs);
@@ -1122,139 +1535,45 @@ riderRoutes.post('/rider/logs', async (c) => {
     });
   }
 
-  // Automatic Finance Ledger Integration (Sync Income AND Expenses)
-  if (primaryLogId) {
-    let targetAccId = earningsAccId || expenseAccId || null;
-    if (!targetAccId && body['earnings_account_id'] !== 'NONE') {
-      try {
-        const { data: allAccs } = await scopeQueryByOwner(supabase.from('accounts').select('*'), userId).order('created_at', { ascending: true });
-        if (allAccs && allAccs.length > 0) {
-          const primaryAcc = allAccs.find((a: any) => a.account_type === 'MOBILE' || String(a.name || '').toLowerCase().includes('pesa')) || allAccs[0];
-          if (primaryAcc && primaryAcc.id) {
-            targetAccId = String(primaryAcc.id);
-          }
-        }
-      } catch (e) {}
-    }
+  // Automatic Finance Ledger Integration (Sync Income AND Expenses + Account Balance)
+  const channelTag = (channel && channel !== 'ALL') ? ` • ${channel}` : '';
+  let syncResult = {
+    alreadySynced: false,
+    txInserted: false,
+    txCount: 0,
+    accountUpdated: false,
+    targetAcc: verifiedTargetAcc,
+    newBalance: verifiedTargetAcc ? Number(verifiedTargetAcc.balance || 0) : null,
+    error: null as any,
+  };
 
-    const isPrimaryIdUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(primaryLogId));
-    const txInserts: any[] = [];
+  if (primaryLogId && primaryLogRecord) {
+    syncResult = await syncSingleShiftToFinance({
+      supabase,
+      userId,
+      log: { ...primaryLogRecord, id: primaryLogId },
+      targetAcc: verifiedTargetAcc,
+      channelTag,
+      stintCount: parsedStints.length,
+      overrideTotals: {
+        total_earned: totalEarnedKes,
+        fuel_cost: fuelCostKes,
+        food_spent: foodSpentKes,
+        airtime_spent: airtimeSpentKes,
+        maintenance_cost: maintCostKes,
+        misc_expenses: miscExpensesKes,
+      },
+    });
 
-    // 1. Gross Earnings Income Transaction
-    if (totalEarnedKes > 0) {
-      const channel = body['channel'] ? String(body['channel']).trim() : '';
-      const channelTag = (channel && channel !== 'ALL') ? ` • ${channel}` : '';
-      txInserts.push({
-        ...(userId ? { user_id: userId } : {}),
-        account_id: targetAccId,
-        transaction_type: 'INCOME',
-        category: 'Rider & Boda Deliveries',
-        amount: totalEarnedKes,
-        description: `Fleet & Ride-Hail Gross Revenue${channelTag} (${logDate} • ${shiftHours}h shift${parsedStints.length > 1 ? ` • ${parsedStints.length} stints` : ''}) [${primaryLogId}]`,
-        ...(isPrimaryIdUuid ? { rider_log_id: primaryLogId } : {}),
-        date: logDate,
-      });
-    }
-
-    // 2. Fuel / Battery Swap Expense Transaction
-    if (fuelCostKes > 0) {
-      const energyCategory = powerType === 'ELECTRIC' ? 'EV Battery Swap & Charging' : 'Fuel & Petrol';
-      const energyLabel = powerType === 'ELECTRIC' ? `EV Battery Swap (${fuelStation || 'Station'})` : `Fuel & Petrol (${fuelStation || 'Station'})`;
-      txInserts.push({
-        ...(userId ? { user_id: userId } : {}),
-        account_id: targetAccId,
-        transaction_type: 'EXPENSE',
-        category: energyCategory,
-        amount: fuelCostKes,
-        description: `Rider Shift: ${energyLabel} [${primaryLogId}]`,
-        ...(isPrimaryIdUuid ? { rider_log_id: primaryLogId } : {}),
-        date: logDate,
-      });
-    }
-
-    // 3. Food / Lunch Expense Transaction
-    if (foodSpentKes > 0) {
-      txInserts.push({
-        ...(userId ? { user_id: userId } : {}),
-        account_id: targetAccId,
-        transaction_type: 'EXPENSE',
-        category: 'Food & Groceries',
-        amount: foodSpentKes,
-        description: `Rider Shift: Food & Lunch (${logDate}) [${primaryLogId}]`,
-        ...(isPrimaryIdUuid ? { rider_log_id: primaryLogId } : {}),
-        date: logDate,
-      });
-    }
-
-    // 4. Airtime & Data Bundles Expense Transaction
-    if (airtimeSpentKes > 0) {
-      txInserts.push({
-        ...(userId ? { user_id: userId } : {}),
-        account_id: targetAccId,
-        transaction_type: 'EXPENSE',
-        category: 'Airtime & Data Bundles',
-        amount: airtimeSpentKes,
-        description: `Rider Shift: Airtime & Delivery App Data (${logDate}) [${primaryLogId}]`,
-        ...(isPrimaryIdUuid ? { rider_log_id: primaryLogId } : {}),
-        date: logDate,
-      });
-    }
-
-    // 5. Bike Maintenance Expense Transaction
-    if (maintCostKes > 0) {
-      txInserts.push({
-        ...(userId ? { user_id: userId } : {}),
-        account_id: targetAccId,
-        transaction_type: 'EXPENSE',
-        category: 'Bike Maintenance & Repairs',
-        amount: maintCostKes,
-        description: `Rider Shift: Bike Maintenance & Spares (${logDate}) [${primaryLogId}]`,
-        ...(isPrimaryIdUuid ? { rider_log_id: primaryLogId } : {}),
-        date: logDate,
-      });
-    }
-
-    // 6. Daily Upkeep, Parking & Misc Expense Transaction
-    if (miscExpensesKes > 0) {
-      txInserts.push({
-        ...(userId ? { user_id: userId } : {}),
-        account_id: targetAccId,
-        transaction_type: 'EXPENSE',
-        category: 'Daily Upkeep & Misc',
-        amount: miscExpensesKes,
-        description: `Rider Shift: Parking, Puncture & Daily Upkeep (${logDate}) [${primaryLogId}]`,
-        ...(isPrimaryIdUuid ? { rider_log_id: primaryLogId } : {}),
-        date: logDate,
-      });
-    }
-
-    if (txInserts.length > 0) {
-      try {
-        const { error: txErr } = await supabase.from('transactions').insert(txInserts);
-        if (txErr) {
-          const fallbackInserts = txInserts.map(({ rider_log_id, ...rest }) => rest);
-          await supabase.from('transactions').insert(fallbackInserts);
-        }
-      } catch (txError) {
-        console.error('Failed to sync shift with finance transactions:', txError);
-      }
-    }
-
-    // Update target account balance if specified (owner-scoped)
-    if (targetAccId) {
-      const netDelta = totalEarnedKes - totalExpensesKes;
-      const { data: targetAcc } = await scopeQueryByOwner(supabase.from('accounts').select('*').eq('id', targetAccId), userId).single();
-      if (targetAcc) {
-        const newBalance = toDecimal(targetAcc.balance).plus(netDelta).toNumber();
-        await scopeQueryByOwner(supabase.from('accounts').update({ balance: newBalance }).eq('id', targetAccId), userId);
-        // Keep strict saver config 100% in sync with live Finance Hub balance
-        saveStrictSaverConfigCookie(c, {
-          ...strictCfg,
-          savings_account_id: targetAccId,
-          savings_account_name: targetAcc.name || strictCfg.savings_account_name,
-          starting_savings_balance: newBalance,
-        });
-      }
+    if (syncResult.accountUpdated && verifiedTargetAcc && syncResult.newBalance !== null) {
+      const nextStrict: StrictSaverConfig = {
+        ...strictCfg,
+        savings_account_id: String(verifiedTargetAcc.id),
+        savings_account_name: verifiedTargetAcc.name || strictCfg.savings_account_name,
+        starting_savings_balance: syncResult.newBalance,
+      };
+      saveStrictSaverConfigCookie(c, nextStrict);
+      await saveUserPreferences(supabase, userId, { strict_saver_json: nextStrict });
     }
   }
 
@@ -1276,51 +1595,332 @@ riderRoutes.post('/rider/logs', async (c) => {
   const lunchSavedBonus = strictCfg.save_unspent_lunch ? Math.max(0, strictCfg.lunch_allowance_kes - foodSpentKes) : 0;
   const strictRequiredToday = strictCfg.net_floor_kes + lunchSavedBonus;
 
-  // Resolve true live balance from the linked Finance Hub account
-  const activeTargetAccId = earningsAccId || expenseAccId || strictCfg.savings_account_id || null;
-  let liveAccBal = strictCfg.starting_savings_balance;
-  let accLabel = strictCfg.savings_account_name || 'Savings Account';
-  if (activeTargetAccId) {
-    try {
-      const { data: liveAcc } = await scopeQueryByOwner(supabase.from('accounts').select('name, balance').eq('id', activeTargetAccId), userId).single();
-      if (liveAcc) {
-        liveAccBal = Number(liveAcc.balance || 0);
-        if (liveAcc.name) accLabel = liveAcc.name;
-      }
-    } catch (e) {}
-  }
+  const liveAccBal = syncResult.newBalance !== null ? syncResult.newBalance : strictCfg.starting_savings_balance;
+  const accLabel = verifiedTargetAcc?.name || strictCfg.savings_account_name || 'Savings Account';
   const kmToastMsg = km > 0 ? ` (+${km} km Odo)` : '';
+
+  let syncStatusSuffix = '';
+  if (syncResult.txInserted && syncResult.accountUpdated && verifiedTargetAcc) {
+    syncStatusSuffix = ` • 100% Synced to Finance Hub & ${accLabel} (Now Ksh ${liveAccBal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })})`;
+  } else if (syncResult.txInserted && !verifiedTargetAcc) {
+    syncStatusSuffix = ` • Synced to Finance Ledger (No account selected)`;
+  } else {
+    syncStatusSuffix = ` • ⚠️ Shift recorded, but Finance/Account sync needs a retry — tap "Sync to Finance" in Shift History`;
+  }
 
   let strictToastMsg = '';
   if (shiftNet >= strictRequiredToday) {
-    const extraProfit = shiftNet - strictRequiredToday;
-    strictToastMsg = `🎉 Congrats! Target & Profit Hit! You saved Ksh ${shiftNet.toLocaleString()} today (${accLabel} in Finance Hub is now Ksh ${liveAccBal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} • 100% Synced)${kmToastMsg}${batchToastSuffix}`;
+    strictToastMsg = `🎉 Congrats! Target & Profit Hit! You saved Ksh ${shiftNet.toLocaleString()} today${syncStatusSuffix}${kmToastMsg}${batchToastSuffix}`;
   } else {
     const overdueAmt = strictRequiredToday - Math.max(0, shiftNet);
-    strictToastMsg = `💪 Let's catch up! Overdue of Ksh ${overdueAmt.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} to recover (${accLabel} in Finance Hub reads Ksh ${liveAccBal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })})${kmToastMsg}${batchToastSuffix}`;
+    strictToastMsg = `💪 Let's catch up! Overdue of Ksh ${overdueAmt.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} to recover${syncStatusSuffix}${kmToastMsg}${batchToastSuffix}`;
   }
 
   return c.redirect(`/rider?toast=${encodeURIComponent(paystackToastPrefix + strictToastMsg)}#shift-briefing-card`, 303);
+});
+
+riderRoutes.post('/rider/logs/sync/:id', async (c) => {
+  const { supabase, userId } = await getRequestContext(c);
+  const id = String(c.req.param('id') || '').trim();
+  const body = (await c.req.parseBody().catch(() => ({}))) as Record<string, any>;
+
+  const [cloudPrefs, { config: holdingPotCfg }] = await Promise.all([
+    loadUserPreferences(supabase, userId),
+    resolveEffectiveBatchPot(c, supabase, userId),
+  ]);
+  const strictCfg = getStrictSaverConfig(c, undefined, cloudPrefs?.strict_saver_json);
+
+  let targetLog: any = null;
+  let fromCookieOnly = false;
+  try {
+    if (isUuidString(id)) {
+      const { data } = await scopeQueryByOwner(supabase.from('rider_logs').select('*').eq('id', id), userId).single();
+      if (data) targetLog = data;
+    }
+  } catch (e) {}
+
+  const cookieLogs = getSavedRiderLogs(c);
+  if (!targetLog) {
+    const found = cookieLogs.find((l: any) => String(l.id) === id);
+    if (found) {
+      targetLog = found;
+      fromCookieOnly = true;
+    }
+  }
+
+  if (!targetLog) {
+    return c.redirect('/rider?toast=' + encodeURIComponent('⚠️ Shift record not found to sync.') + '#shift-history-card', 303);
+  }
+
+  const explicitAccId = body['account_id'] ? String(body['account_id']).trim() : (targetLog.earnings_account_id ? String(targetLog.earnings_account_id).trim() : null);
+  const targetAcc = await resolveVerifiedTargetAccount(supabase, userId, {
+    explicitAccId,
+    strictCfg,
+    holdingPotAccId: holdingPotCfg?.source_account_id,
+  });
+
+  // Promote cookie-only shift into DB when user is logged in
+  if (fromCookieOnly && userId) {
+    const promotePayload: Record<string, any> = {
+      user_id: userId,
+      bike_id: targetLog.bike_id || null,
+      power_type: targetLog.power_type || 'PETROL',
+      date: targetLog.date || new Date().toISOString().slice(0, 10),
+      start_time: targetLog.start_time || null,
+      end_time: targetLog.end_time || null,
+      shift_hours: Number(targetLog.shift_hours || 8),
+      trips_completed: Number(targetLog.trips_completed || 0),
+      kilometers: Number(targetLog.kilometers || 0),
+      total_earned: Number(targetLog.total_earned || 0),
+      fuel_station: targetLog.fuel_station || 'RUBIS',
+      fuel_litres: Number(targetLog.fuel_litres || 0),
+      swaps_count: Number(targetLog.swaps_count || 0),
+      fuel_cost: Number(targetLog.fuel_cost || 0),
+      food_spent: Number(targetLog.food_spent || 0),
+      airtime_spent: Number(targetLog.airtime_spent || 0),
+      maintenance_cost: Number(targetLog.maintenance_cost || 0),
+      misc_expenses: Number(targetLog.misc_expenses || 0),
+      earnings_account_id: targetAcc ? String(targetAcc.id) : null,
+      expense_account_id: targetAcc ? String(targetAcc.id) : null,
+    };
+    const { data: promoted } = await insertRiderLogResilient(supabase, promotePayload);
+    if (promoted && promoted.id) {
+      const updatedCookieLogs = cookieLogs.map((l: any) =>
+        String(l.id) === id ? { ...l, ...promoted, id: promoted.id } : l
+      );
+      saveRiderLogsCookie(c, updatedCookieLogs);
+      targetLog = { ...targetLog, ...promoted, id: promoted.id };
+    }
+  } else if (targetAcc && isUuidString(targetLog.id) && String(targetLog.earnings_account_id || '') !== String(targetAcc.id)) {
+    try {
+      await scopeQueryByOwner(
+        supabase.from('rider_logs').update({ earnings_account_id: String(targetAcc.id) }).eq('id', targetLog.id),
+        userId
+      );
+      targetLog.earnings_account_id = String(targetAcc.id);
+    } catch (e) {}
+  }
+
+  let existingTxs: any[] = [];
+  try {
+    const { data } = await scopeQueryByOwner(
+      supabase.from('transactions').select('id, rider_log_id, date, transaction_type, amount, category, description, account_id'),
+      userId
+    ).limit(300);
+    existingTxs = data || [];
+  } catch (e) {}
+
+  const channelTag = targetLog.channel && targetLog.channel !== 'ALL' ? ` • ${targetLog.channel}` : '';
+  const res = await syncSingleShiftToFinance({
+    supabase,
+    userId,
+    log: targetLog,
+    targetAcc,
+    existingTxs,
+    channelTag,
+  });
+
+  if (res.alreadySynced) {
+    return c.redirect('/rider?toast=' + encodeURIComponent('✅ That shift is already synced to Finance Hub.') + '#shift-history-card', 303);
+  }
+
+  if (res.accountUpdated && targetAcc && res.newBalance !== null) {
+    const nextStrict: StrictSaverConfig = {
+      ...strictCfg,
+      savings_account_id: String(targetAcc.id),
+      savings_account_name: targetAcc.name || strictCfg.savings_account_name,
+      starting_savings_balance: res.newBalance,
+    };
+    saveStrictSaverConfigCookie(c, nextStrict);
+    await saveUserPreferences(supabase, userId, { strict_saver_json: nextStrict });
+  }
+
+  if (res.txInserted) {
+    const accMsg = res.accountUpdated && targetAcc && res.newBalance !== null
+      ? ` & ${targetAcc.name} is now Ksh ${res.newBalance.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+      : '';
+    return c.redirect('/rider?toast=' + encodeURIComponent(`✅ Shift (${targetLog.date}) synced to Finance Hub${accMsg}!`) + '#shift-history-card', 303);
+  }
+
+  return c.redirect('/rider?toast=' + encodeURIComponent('⚠️ Could not sync shift to Finance Hub yet. Please try again.') + '#shift-history-card', 303);
+});
+
+riderRoutes.post('/rider/logs/sync-all', async (c) => {
+  const { supabase, userId } = await getRequestContext(c);
+
+  const [cloudPrefs, { config: holdingPotCfg }] = await Promise.all([
+    loadUserPreferences(supabase, userId),
+    resolveEffectiveBatchPot(c, supabase, userId),
+  ]);
+  const strictCfg = getStrictSaverConfig(c, undefined, cloudPrefs?.strict_saver_json);
+
+  let dbLogs: any[] = [];
+  let existingTxs: any[] = [];
+  let allAccs: any[] = [];
+  try {
+    const [logsRes, txRes, accRes] = await Promise.all([
+      scopeQueryByOwner(supabase.from('rider_logs').select('*'), userId).order('date', { ascending: true }),
+      scopeQueryByOwner(supabase.from('transactions').select('id, rider_log_id, date, transaction_type, amount, category, description, account_id'), userId).limit(300),
+      scopeQueryByOwner(supabase.from('accounts').select('*'), userId).order('created_at', { ascending: true }),
+    ]);
+    dbLogs = logsRes?.data || [];
+    existingTxs = txRes?.data || [];
+    allAccs = accRes?.data || [];
+  } catch (e) {}
+
+  const effectiveLogs = resolveEffectiveRiderLogs(c, dbLogs).reverse(); // oldest-first
+  const defaultTargetAcc = await resolveVerifiedTargetAccount(supabase, userId, {
+    strictCfg,
+    holdingPotAccId: holdingPotCfg?.source_account_id,
+  });
+
+  // Track running balances locally across iterations so multiple shifts accumulate accurately
+  const liveBalanceByAccId = new Map<string, number>();
+  for (const a of allAccs) {
+    liveBalanceByAccId.set(String(a.id), Number(a.balance || 0));
+  }
+
+  let syncedCount = 0;
+  let failedCount = 0;
+  let lastUpdatedAcc: { id: string; name: string; balance: number } | null = null;
+  let cookieLogs = getSavedRiderLogs(c);
+  let cookieDirty = false;
+
+  for (const log of effectiveLogs) {
+    if (!log || !log.id) continue;
+    if (doesShiftHaveSyncedTransaction(log, existingTxs)) continue;
+
+    let targetAcc = log.earnings_account_id
+      ? allAccs.find((a: any) => String(a.id) === String(log.earnings_account_id)) || defaultTargetAcc
+      : defaultTargetAcc;
+
+    if (targetAcc && liveBalanceByAccId.has(String(targetAcc.id))) {
+      targetAcc = { ...targetAcc, balance: liveBalanceByAccId.get(String(targetAcc.id)) };
+    }
+
+    let currentLog = { ...log };
+    if (!isUuidString(currentLog.id) && userId && !dbLogs.some((dl: any) => String(dl.id) === String(currentLog.id))) {
+      const { data: promoted } = await insertRiderLogResilient(supabase, {
+        user_id: userId,
+        bike_id: currentLog.bike_id || null,
+        power_type: currentLog.power_type || 'PETROL',
+        date: currentLog.date || new Date().toISOString().slice(0, 10),
+        start_time: currentLog.start_time || null,
+        end_time: currentLog.end_time || null,
+        shift_hours: Number(currentLog.shift_hours || 8),
+        trips_completed: Number(currentLog.trips_completed || 0),
+        kilometers: Number(currentLog.kilometers || 0),
+        total_earned: Number(currentLog.total_earned || 0),
+        fuel_station: currentLog.fuel_station || 'RUBIS',
+        fuel_litres: Number(currentLog.fuel_litres || 0),
+        swaps_count: Number(currentLog.swaps_count || 0),
+        fuel_cost: Number(currentLog.fuel_cost || 0),
+        food_spent: Number(currentLog.food_spent || 0),
+        airtime_spent: Number(currentLog.airtime_spent || 0),
+        maintenance_cost: Number(currentLog.maintenance_cost || 0),
+        misc_expenses: Number(currentLog.misc_expenses || 0),
+        earnings_account_id: targetAcc ? String(targetAcc.id) : null,
+        expense_account_id: targetAcc ? String(targetAcc.id) : null,
+      });
+      if (promoted && promoted.id) {
+        const oldId = String(currentLog.id);
+        currentLog = { ...currentLog, ...promoted, id: promoted.id };
+        cookieLogs = cookieLogs.map((cl: any) => String(cl.id) === oldId ? { ...cl, ...promoted, id: promoted.id } : cl);
+        cookieDirty = true;
+      }
+    }
+
+    const channelTag = currentLog.channel && currentLog.channel !== 'ALL' ? ` • ${currentLog.channel}` : '';
+    const res = await syncSingleShiftToFinance({
+      supabase,
+      userId,
+      log: currentLog,
+      targetAcc,
+      existingTxs,
+      channelTag,
+    });
+
+    if (res.txInserted) {
+      syncedCount++;
+      existingTxs.push({
+        id: `synced-marker-${currentLog.id}`,
+        rider_log_id: isUuidString(currentLog.id) ? String(currentLog.id) : null,
+        date: currentLog.date,
+        transaction_type: 'INCOME',
+        amount: Number(currentLog.total_earned || 0),
+        category: 'Rider & Boda Deliveries',
+        description: `[${currentLog.id}]`,
+        account_id: targetAcc ? String(targetAcc.id) : null,
+      });
+      if (res.accountUpdated && targetAcc && res.newBalance !== null) {
+        liveBalanceByAccId.set(String(targetAcc.id), res.newBalance);
+        lastUpdatedAcc = { id: String(targetAcc.id), name: String(targetAcc.name || 'Account'), balance: res.newBalance };
+      }
+    } else if (!res.alreadySynced) {
+      failedCount++;
+    }
+  }
+
+  if (cookieDirty) {
+    saveRiderLogsCookie(c, cookieLogs);
+  }
+
+  if (lastUpdatedAcc) {
+    const nextStrict: StrictSaverConfig = {
+      ...strictCfg,
+      savings_account_id: lastUpdatedAcc.id,
+      savings_account_name: lastUpdatedAcc.name || strictCfg.savings_account_name,
+      starting_savings_balance: lastUpdatedAcc.balance,
+    };
+    saveStrictSaverConfigCookie(c, nextStrict);
+    await saveUserPreferences(supabase, userId, { strict_saver_json: nextStrict });
+  }
+
+  if (syncedCount === 0 && failedCount === 0) {
+    return c.redirect('/rider?toast=' + encodeURIComponent('✅ All logged shifts are already synced with Finance Hub!') + '#shift-history-card', 303);
+  }
+  const accPart = lastUpdatedAcc
+    ? ` • ${lastUpdatedAcc.name} is now Ksh ${lastUpdatedAcc.balance.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+    : '';
+  const warnPart = failedCount > 0 ? ` (${failedCount} failed — retry shortly)` : '';
+  return c.redirect(
+    `/rider?toast=${encodeURIComponent(`✅ Synced ${syncedCount} shift${syncedCount === 1 ? '' : 's'} to Finance Hub${accPart}${warnPart}`)}#shift-history-card`,
+    303
+  );
 });
 
 riderRoutes.post('/rider/logs/delete/:id', async (c) => {
   const { supabase, userId } = await getRequestContext(c);
   const id = c.req.param('id');
   try {
-    const { data: shiftTxs } = await scopeQueryByOwner(supabase.from('transactions').select('*').eq('rider_log_id', id), userId);
+    let { data: shiftTxs } = await scopeQueryByOwner(supabase.from('transactions').select('*').eq('rider_log_id', id), userId);
+    let matchedByDescIds: string[] = [];
+    if (!shiftTxs || shiftTxs.length === 0) {
+      const { data: userTxs } = await scopeQueryByOwner(
+        supabase.from('transactions').select('*'),
+        userId
+      ).limit(300);
+      const bracketTag = `[${id}]`;
+      shiftTxs = (userTxs || []).filter((t: any) => String(t.description || '').includes(bracketTag));
+      matchedByDescIds = shiftTxs.map((t: any) => t.id).filter(Boolean);
+    }
     if (shiftTxs && shiftTxs.length > 0) {
       for (const t of shiftTxs) {
         if (t.account_id) {
           const { data: acc } = await scopeQueryByOwner(supabase.from('accounts').select('*').eq('id', t.account_id), userId).single();
           if (acc) {
             const delta = t.transaction_type === 'INCOME' ? -Number(t.amount || 0) : Number(t.amount || 0);
-            const newBal = toDecimal(acc.balance).plus(delta).toNumber();
+            const newBal = toDecimal(acc.balance).plus(delta).toDecimalPlaces(2).toNumber();
             await scopeQueryByOwner(supabase.from('accounts').update({ balance: newBal }).eq('id', t.account_id), userId);
           }
         }
       }
     }
-    await scopeQueryByOwner(supabase.from('transactions').delete().eq('rider_log_id', id), userId);
+    if (matchedByDescIds.length > 0) {
+      await scopeQueryByOwner(supabase.from('transactions').delete().in('id', matchedByDescIds), userId);
+    } else {
+      await scopeQueryByOwner(supabase.from('transactions').delete().eq('rider_log_id', id), userId);
+    }
     await scopeQueryByOwner(supabase.from('rider_logs').delete().eq('id', id), userId);
   } catch (e) {}
   const currentSavedLogs = getSavedRiderLogs(c);

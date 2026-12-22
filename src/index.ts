@@ -12,7 +12,7 @@ import {
   timingSafeEqual,
 } from './utils/security';
 import { financeRoutes, resolveEffectiveAllocationRules, getSavedAllocationRules, getRecurringBills, reconcileRecurringBillsAndTransactions, doesTransactionMatchRecurringBill, getSavedGoalHorizons, resolveGoalHorizon, getSavedMmfSettings, saveMmfSettingsCookie, ALL_USER_DATA_COOKIES, clearAllUserDataCookies, getLastSmartBatch, getSmsBalanceDrift } from './routes/finance';
-import { riderRoutes, classifyShiftWindow, resolveEffectiveComplianceDeadlines, resolveEffectiveMaintenanceSchedules, resolveEffectiveRiderLogs, reconcileRiderShiftLogsWithTransactions, getOdometerConfig, getStrictSaverConfig, getPlatformRemittanceConfig, getRoadsideIncidents, getWeeklyBatchPot, getWeeklyRestDays, resolveEffectiveBatchPot } from './routes/rider';
+import { riderRoutes, classifyShiftWindow, resolveEffectiveComplianceDeadlines, resolveEffectiveMaintenanceSchedules, resolveEffectiveRiderLogs, reconcileRiderShiftLogsWithTransactions, findShiftLinkedTransaction, getOdometerConfig, getStrictSaverConfig, getPlatformRemittanceConfig, getRoadsideIncidents, getWeeklyBatchPot, getWeeklyRestDays, resolveEffectiveBatchPot } from './routes/rider';
 import { traderRoutes, getSavedTraderLogs, getSavedTraderCredits, getTraderConfig } from './routes/trader';
 import { salariedRoutes, getSalariedConfig, resolveEffectiveSalariedLoans } from './routes/salaried';
 import { exportRoutes } from './routes/export';
@@ -1296,6 +1296,7 @@ app.get('/rider', async (c) => {
   let bikes: any[] = [];
   let logs: any[] = [];
   let accounts: any[] = [];
+  let riderTxs: any[] = [];
   let maintenance: any[] = [];
   let compliance: any[] = [];
   let financing: any[] = [];
@@ -1303,10 +1304,11 @@ app.get('/rider', async (c) => {
 
   if (userId) {
     try {
-      const [bikeRes, logRes, accRes, maintRes, compRes, finRes, ruleRes] = await Promise.all([
+      const [bikeRes, logRes, accRes, txRes, maintRes, compRes, finRes, ruleRes] = await Promise.all([
         supabase.from('bikes').select('*').eq('user_id', userId),
         supabase.from('rider_logs').select('*').eq('user_id', userId).order('date', { ascending: false }),
         supabase.from('accounts').select('*').eq('user_id', userId),
+        supabase.from('transactions').select('id, rider_log_id, date, transaction_type, amount, category, description, account_id').eq('user_id', userId).order('date', { ascending: false }).limit(200),
         supabase.from('maintenance_schedules').select('*').eq('user_id', userId),
         supabase.from('compliance_deadlines').select('*').eq('user_id', userId),
         supabase.from('bike_financings').select('*').eq('user_id', userId),
@@ -1316,6 +1318,7 @@ app.get('/rider', async (c) => {
       bikes = bikeRes?.data || [];
       logs = logRes?.data || [];
       accounts = accRes?.data || [];
+      riderTxs = txRes?.data || [];
       maintenance = maintRes?.data || [];
       compliance = compRes?.data || [];
       financing = finRes?.data || [];
@@ -1324,6 +1327,7 @@ app.get('/rider', async (c) => {
       bikes = [];
       logs = [];
       accounts = [];
+      riderTxs = [];
       maintenance = [];
       compliance = [];
       financing = [];
@@ -1331,29 +1335,46 @@ app.get('/rider', async (c) => {
     }
   } else {
     try {
-      const [guestCompRes, guestLogsRes, guestMaintRes, guestAccRes, guestBikesRes] = await Promise.all([
+      const [guestCompRes, guestLogsRes, guestMaintRes, guestAccRes, guestTxRes, guestBikesRes] = await Promise.all([
         supabase.from('compliance_deadlines').select('*').is('user_id', null),
         supabase.from('rider_logs').select('*').is('user_id', null).order('date', { ascending: false }),
         supabase.from('maintenance_schedules').select('*').is('user_id', null),
         supabase.from('accounts').select('*').is('user_id', null).order('created_at', { ascending: true }),
+        supabase.from('transactions').select('id, rider_log_id, date, transaction_type, amount, category, description, account_id').is('user_id', null).order('date', { ascending: false }).limit(200),
         supabase.from('bikes').select('*').is('user_id', null),
       ]);
       compliance = guestCompRes?.data || [];
       logs = guestLogsRes?.data || [];
       maintenance = guestMaintRes?.data || [];
       accounts = guestAccRes?.data || [];
+      riderTxs = guestTxRes?.data || [];
       bikes = guestBikesRes?.data || [];
     } catch (e) {
       compliance = [];
       logs = [];
       maintenance = [];
       accounts = [];
+      riderTxs = [];
       bikes = [];
     }
   }
 
   const activeBikes = bikes;
-  const shiftLogs = resolveEffectiveRiderLogs(c, logs);
+  const rawShiftLogs = resolveEffectiveRiderLogs(c, logs);
+  const accNameById = new Map<string, string>();
+  for (const a of (accounts || [])) {
+    if (a && a.id) accNameById.set(String(a.id), String(a.name || ''));
+  }
+  const shiftLogs = rawShiftLogs.map((l: any) => {
+    const linkedTx = findShiftLinkedTransaction(l, riderTxs);
+    const resolvedAccId = linkedTx?.account_id ? String(linkedTx.account_id) : (l.earnings_account_id ? String(l.earnings_account_id) : '');
+    return {
+      ...l,
+      finance_synced: Boolean(linkedTx),
+      synced_account_name: resolvedAccId ? (accNameById.get(resolvedAccId) || '') : '',
+    };
+  });
+  const unsyncedShiftsCount = shiftLogs.filter((l: any) => !l.finance_synced).length;
   const odometerConfig = getOdometerConfig(c, shiftLogs);
 
   // Shift & Time Intelligence Engine (in KES)
@@ -1589,6 +1610,7 @@ app.get('/rider', async (c) => {
     active_bike: primaryActiveBike,
     bikes: activeBikes,
     rider_logs: shiftLogs,
+    unsynced_shifts_count: unsyncedShiftsCount,
     notifications: riderNotifications,
     odometer_config: odometerConfig,
     strict_saver_config: strictSaverConfig,

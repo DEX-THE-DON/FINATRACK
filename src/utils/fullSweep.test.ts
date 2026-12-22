@@ -200,6 +200,206 @@ async function runTests() {
   assert.ok(salIcs.includes('Stima SACCO Test') && salIcs.includes('20261231T080000'), 'Salaried alarms.ics must include loan due_at date');
 
   console.log('✅ End-to-end Loan CRUD, fee-inclusive repay & .ics due_at alarm mapping passed');
+
+  // 7. End-to-end Rider Shift -> Finance Hub & Synced I&M Bank Account Regression Suite
+  const signupInit = await app.fetch(new Request('http://localhost/signup'));
+  let riderJar = mergeJar(getSetCookies(signupInit));
+  const riderEmail = `im-rider-${Date.now()}@example.com`;
+  const signupRes = await postForm(
+    '/auth/signup',
+    { full_name: 'IM Rider', email: riderEmail, password: 'StrongPassword123!' },
+    riderJar
+  );
+  assert.strictEqual(signupRes.status, 303, 'Rider signup must redirect');
+  riderJar = mergeJar(getSetCookies(signupRes), riderJar);
+  const riderUser = inMemoryStore.users.find((u: any) => u.email === riderEmail);
+  assert.ok(riderUser, 'Rider user must exist in store');
+  const riderUid = riderUser.id;
+
+  // Create I&M Bank account with Ksh 10,000 balance
+  const accRes = await postForm(
+    '/accounts/create',
+    { name: 'I&M Bank', account_type: 'BANK', balance: '10000', interest_rate_p_a: '0' },
+    riderJar
+  );
+  assert.strictEqual(accRes.status, 303, 'Create I&M Bank account must redirect');
+  riderJar = mergeJar(getSetCookies(accRes), riderJar);
+  const imAcc = inMemoryStore.accounts.find((a: any) => a.user_id === riderUid && a.name === 'I&M Bank');
+  assert.ok(imAcc, 'I&M Bank account must exist');
+
+  // Sync I&M Bank in Strict Saver Contract (persists cookie AND user_preferences)
+  const scRes = await postForm(
+    '/rider/strict-contract',
+    {
+      net_floor_kes: '1000',
+      fuel_allowance_kes: '500',
+      lunch_allowance_kes: '150',
+      airtime_allowance_kes: '50',
+      savings_account_id: String(imAcc.id),
+      savings_account_name: 'I&M Bank',
+      starting_savings_balance: '10000',
+    },
+    riderJar
+  );
+  assert.strictEqual(scRes.status, 303, 'Strict contract save must redirect');
+  riderJar = mergeJar(getSetCookies(scRes), riderJar);
+
+  // (a) Standard shift log with explicit I&M Bank target (+3200 - 500 - 150 - 50 = +2500 -> 12500)
+  const shift1Res = await postForm(
+    '/rider/logs',
+    {
+      date: '2026-12-22',
+      start_time: '08:00',
+      end_time: '16:00',
+      total_earned: '3200',
+      fuel_cost: '500',
+      food_spent: '150',
+      airtime_spent: '50',
+      earnings_account_id: String(imAcc.id),
+    },
+    riderJar
+  );
+  assert.strictEqual(shift1Res.status, 303, 'Shift 1 POST must redirect');
+  riderJar = mergeJar(getSetCookies(shift1Res), riderJar);
+  assert.strictEqual(
+    inMemoryStore.accounts.find((a: any) => a.id === imAcc.id)?.balance,
+    12500,
+    'I&M Bank balance must increase to 12,500 after Shift 1'
+  );
+  const financeAfterShift1 = await (await app.fetch(new Request('http://localhost/', { headers: { Cookie: cookieHeader(riderJar) } }))).text();
+  assert.ok(financeAfterShift1.includes('Rider &amp; Boda Deliveries') || financeAfterShift1.includes('Rider & Boda Deliveries'), 'Finance Hub must render shift income category');
+  assert.ok(financeAfterShift1.includes('12,500'), 'Finance Hub must render updated I&M Bank balance 12,500');
+  assert.ok(financeAfterShift1.includes('3,200'), 'Finance Hub must render shift gross 3,200');
+  const riderAfterShift1 = await (await app.fetch(new Request('http://localhost/rider', { headers: { Cookie: cookieHeader(riderJar) } }))).text();
+  assert.ok(riderAfterShift1.includes('✅ Synced'), 'Rider Hub must show Synced badge on Shift 1');
+
+  // (b) Cloud-only prefs fallback: clear finatrack_strict_saver cookie and omit earnings_account_id (+2000 - 300 = +1700 -> 14200)
+  const jarWithoutStrictCookie = { ...riderJar };
+  delete jarWithoutStrictCookie.finatrack_strict_saver;
+  const shift2Res = await postForm(
+    '/rider/logs',
+    {
+      date: '2026-12-23',
+      start_time: '09:00',
+      end_time: '15:00',
+      total_earned: '2000',
+      fuel_cost: '300',
+      food_spent: '0',
+      airtime_spent: '0',
+    },
+    jarWithoutStrictCookie
+  );
+  assert.strictEqual(shift2Res.status, 303, 'Shift 2 POST (cloud-prefs fallback) must redirect');
+  riderJar = mergeJar(getSetCookies(shift2Res), jarWithoutStrictCookie);
+  assert.strictEqual(
+    inMemoryStore.accounts.find((a: any) => a.id === imAcc.id)?.balance,
+    14200,
+    'I&M Bank balance must increase to 14,200 via cloudPrefs fallback'
+  );
+
+  // (c) Stale UUID resilience: bogus earnings_account_id must still resolve to owned I&M Bank (+1000 - 200 = +800 -> 15000)
+  const shift3Res = await postForm(
+    '/rider/logs',
+    {
+      date: '2026-12-24',
+      start_time: '10:00',
+      end_time: '14:00',
+      total_earned: '1000',
+      fuel_cost: '200',
+      food_spent: '0',
+      airtime_spent: '0',
+      earnings_account_id: '00000000-0000-4000-8000-00000000dead',
+    },
+    riderJar
+  );
+  assert.strictEqual(shift3Res.status, 303, 'Shift 3 POST (stale UUID) must redirect');
+  riderJar = mergeJar(getSetCookies(shift3Res), riderJar);
+  assert.strictEqual(
+    inMemoryStore.accounts.find((a: any) => a.id === imAcc.id)?.balance,
+    15000,
+    'I&M Bank balance must increase to 15,000 even when submitted with stale UUID'
+  );
+
+  // (d) Seed unsynced shift in DB (no transactions row) -> verify banner -> sync-all -> verify idempotent (+1500 - 300 = +1200 -> 16200)
+  const unsyncedId = '11111111-1111-4111-8111-111111111111';
+  inMemoryStore.rider_logs.push({
+    id: unsyncedId,
+    user_id: riderUid,
+    date: '2026-12-25',
+    start_time: '08:00',
+    end_time: '14:00',
+    shift_hours: 6,
+    total_earned: 1500,
+    fuel_cost: 300,
+    food_spent: 0,
+    airtime_spent: 0,
+    maintenance_cost: 0,
+    misc_expenses: 0,
+    earnings_account_id: String(imAcc.id),
+    power_type: 'PETROL',
+    fuel_station: 'RUBIS',
+    created_at: new Date().toISOString(),
+  });
+
+  const riderWithUnsynced = await (await app.fetch(new Request('http://localhost/rider', { headers: { Cookie: cookieHeader(riderJar) } }))).text();
+  assert.ok(riderWithUnsynced.includes('/rider/logs/sync-all'), 'Rider Hub must show Sync All form when unsynced shifts exist');
+  assert.ok(riderWithUnsynced.includes(`/rider/logs/sync/${unsyncedId}`), 'Rider Hub must show per-shift Sync button');
+
+  const syncAll1 = await postForm('/rider/logs/sync-all', {}, riderJar);
+  assert.strictEqual(syncAll1.status, 303, 'sync-all must redirect');
+  assert.strictEqual(
+    inMemoryStore.accounts.find((a: any) => a.id === imAcc.id)?.balance,
+    16200,
+    'sync-all must credit I&M Bank to 16,200'
+  );
+  const financeAfterSyncAll = await (await app.fetch(new Request('http://localhost/', { headers: { Cookie: cookieHeader(riderJar) } }))).text();
+  assert.ok(financeAfterSyncAll.includes('1,500') && financeAfterSyncAll.includes('16,200'), 'Finance Hub must show synced shift tx and 16,200 balance');
+
+  // Calling sync-all again must be strictly idempotent (NO double-credit!)
+  const syncAll2 = await postForm('/rider/logs/sync-all', {}, riderJar);
+  assert.strictEqual(syncAll2.status, 303);
+  assert.strictEqual(
+    inMemoryStore.accounts.find((a: any) => a.id === imAcc.id)?.balance,
+    16200,
+    'Second sync-all must NOT double-credit I&M Bank'
+  );
+
+  // (e) Single-shift 1-tap re-sync (/rider/logs/sync/:id) (+900 - 100 = +800 -> 17000) and idempotency
+  const singleUnsyncedId = '22222222-2222-4222-8222-222222222222';
+  inMemoryStore.rider_logs.push({
+    id: singleUnsyncedId,
+    user_id: riderUid,
+    date: '2026-12-26',
+    start_time: '09:00',
+    end_time: '13:00',
+    shift_hours: 4,
+    total_earned: 900,
+    fuel_cost: 100,
+    food_spent: 0,
+    airtime_spent: 0,
+    maintenance_cost: 0,
+    misc_expenses: 0,
+    earnings_account_id: String(imAcc.id),
+    power_type: 'PETROL',
+    fuel_station: 'SHELL',
+    created_at: new Date().toISOString(),
+  });
+  const syncOne1 = await postForm(`/rider/logs/sync/${singleUnsyncedId}`, {}, riderJar);
+  assert.strictEqual(syncOne1.status, 303);
+  assert.strictEqual(
+    inMemoryStore.accounts.find((a: any) => a.id === imAcc.id)?.balance,
+    17000,
+    'Single shift sync must credit I&M Bank to 17,000'
+  );
+  const syncOne2 = await postForm(`/rider/logs/sync/${singleUnsyncedId}`, {}, riderJar);
+  assert.strictEqual(syncOne2.status, 303);
+  assert.strictEqual(
+    inMemoryStore.accounts.find((a: any) => a.id === imAcc.id)?.balance,
+    17000,
+    'Second single shift sync must NOT double-credit I&M Bank'
+  );
+
+  console.log('✅ Rider Shift -> Finance Hub & I&M Bank sync, cloud prefs fallback, stale UUID resilience & idempotent re-sync passed');
   console.log('🎉 FULL-HOUSE SWEEP PASSED 100%!');
 }
 
