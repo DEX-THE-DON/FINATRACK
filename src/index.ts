@@ -47,7 +47,10 @@ import {
   calculateFinancialHealthScore,
   buildUnifiedTimeline,
   sortTransactionsLatestFirst,
-  isTransferTransaction
+  isTransferTransaction,
+  getNairobiTodayIso,
+  getNairobiCurrentDay,
+  getWeekBoundsIso
 } from './utils/math';
 import { Decimal } from 'decimal.js';
 
@@ -669,10 +672,12 @@ app.get('/', async (c) => {
   const totalBalance = accs.reduce((sum, a) => sum + Number(a.balance || 0), 0);
 
   const today = new Date();
-  const currentMonth = today.toISOString().slice(0, 7);
-  const currentYear = String(today.getFullYear());
-  const daysInMonth = new Date(today.getFullYear(), today.getMonth() + 1, 0).getDate();
-  const currentDay = today.getDate();
+  const todayIsoStr = getNairobiTodayIso(today);
+  const currentMonth = todayIsoStr.slice(0, 7);
+  const currentYear = todayIsoStr.slice(0, 4);
+  const [yrNum, moNum] = [Number(currentYear), Number(currentMonth.slice(5, 7))];
+  const daysInMonth = new Date(Date.UTC(yrNum, moNum, 0)).getUTCDate();
+  const currentDay = getNairobiCurrentDay(today);
 
   // Reconcile Rider Daily Logger shifts AND Recurring Bills & Standing Orders with Expenses (Transactions) bidirectionally
   const effectiveRiderLogs = resolveEffectiveRiderLogs(c, riderLogs);
@@ -705,8 +710,6 @@ app.get('/', async (c) => {
     }
   }
 
-  const todayIsoStr = today.toISOString().slice(0, 10);
-
   // Strict saver & flexible work days configuration (Cloud-synced with cookie fallback)
   const homeCloudPrefs = await loadUserPreferences(supabase, userId);
   const strictSaverConfig = getStrictSaverConfig(c, undefined, homeCloudPrefs?.strict_saver_json);
@@ -714,20 +717,15 @@ app.get('/', async (c) => {
   const preferredOffDay = String(strictSaverConfig?.preferred_off_day || 'TUESDAY').toUpperCase();
   const weeklyRestDays = getWeeklyRestDays(c);
 
-  // Weekly calculation (Mon - Sun calendar boundaries, with daily pacing aligned to flexible work days)
-  const dayOfWeek = (today.getDay() + 6) % 7; // 0 for Monday, 1 for Tuesday, ..., 6 for Sunday
-  const monday = new Date(today);
-  monday.setDate(today.getDate() - dayOfWeek);
-  const mondayStr = monday.toISOString().slice(0, 10);
-  const sunday = new Date(monday);
-  sunday.setDate(monday.getDate() + 6);
-  const sundayStr = sunday.toISOString().slice(0, 10);
+  // Weekly calculation (Mon - Sun calendar boundaries in Africa/Nairobi EAT, with daily pacing aligned to flexible work days)
+  const { mondayIso: mondayStr, sundayIso: sundayStr } = getWeekBoundsIso(todayIsoStr);
 
   // Yearly calculation
-  const startOfYear = new Date(today.getFullYear(), 0, 1);
-  const isLeap = (today.getFullYear() % 4 === 0 && today.getFullYear() % 100 !== 0) || (today.getFullYear() % 400 === 0);
+  const startOfYearMs = Date.UTC(yrNum, 0, 1);
+  const todayNoonMs = Date.parse(`${todayIsoStr}T00:00:00Z`);
+  const isLeap = (yrNum % 4 === 0 && yrNum % 100 !== 0) || (yrNum % 400 === 0);
   const totalDaysInYear = isLeap ? 366 : 365;
-  const dayOfYear = Math.floor((today.getTime() - startOfYear.getTime()) / (1000 * 60 * 60 * 24)) + 1;
+  const dayOfYear = Math.floor((todayNoonMs - startOfYearMs) / 86400000) + 1;
 
   // Retrieve user target preferences or defaults
   const bgtMap = new Map((budgets || []).map((b: any) => [b.category, Number(b.limit_amount || 0)]));
@@ -762,7 +760,7 @@ app.get('/', async (c) => {
   for (const t of txs) {
     if (isTransferTransaction(t)) continue;
 
-    const tDate = t.date || '';
+    const tDate = String(t.date || '').slice(0, 10);
     const amt = Number(t.amount || 0);
     const isInc = t.transaction_type === 'INCOME';
     const isExp = t.transaction_type === 'EXPENSE';
@@ -788,7 +786,7 @@ app.get('/', async (c) => {
   }
 
   for (const l of (effectiveRiderLogs || [])) {
-    const lDate = String(l.date || '');
+    const lDate = String(l.date || '').slice(0, 10);
     const earned = Number(l.total_earned || 0);
     if (lDate >= mondayStr && lDate <= sundayStr && earned > 0) {
       uniqueWorkDatesThisWeek.add(lDate);
@@ -1488,8 +1486,8 @@ app.get('/rider', async (c) => {
   const userIdentifier = email || (isLoggedIn ? username : '') || '';
   const isPaywalled = isUserPaywalled(userIdentifier, paystackCfg);
 
-  const todayRiderIso = new Date().toISOString().slice(0, 10);
-  const currentRiderDay = new Date().getDate();
+  const todayRiderIso = getNairobiTodayIso();
+  const currentRiderDay = getNairobiCurrentDay();
   const riderDebts = resolveEffectiveSalariedLoans(c, []).map((d: any) => {
     const total = Number(d.total_amount || 0);
     const paid = Number(d.paid_amount || 0);
@@ -1513,16 +1511,22 @@ app.get('/rider', async (c) => {
   });
 
   const riderRestDays = getWeeklyRestDays(c);
-  const riderTodayDate = new Date(`${todayRiderIso}T12:00:00Z`);
-  const riderDow = (riderTodayDate.getUTCDay() + 6) % 7;
-  const riderMonDate = new Date(riderTodayDate);
-  riderMonDate.setUTCDate(riderTodayDate.getUTCDate() - riderDow);
-  const riderMonIso = riderMonDate.toISOString().slice(0, 10);
-  const riderWorkedDates = Array.from(new Set(
-    (shiftLogs || [])
-      .filter((l: any) => String(l.date || '') >= riderMonIso && Number(l.total_earned || 0) > 0)
-      .map((l: any) => String(l.date || '').slice(0, 10))
-  ));
+  const { mondayIso: riderMonIso, sundayIso: riderSunIso } = getWeekBoundsIso(todayRiderIso);
+  const riderWorkedDateSet = new Set<string>();
+  for (const l of (shiftLogs || [])) {
+    const lDate = String(l.date || '').slice(0, 10);
+    if (lDate >= riderMonIso && lDate <= riderSunIso && Number(l.total_earned || 0) > 0) {
+      riderWorkedDateSet.add(lDate);
+    }
+  }
+  for (const t of (riderTxs || [])) {
+    if (isTransferTransaction(t) || t.transaction_type !== 'INCOME') continue;
+    const tDate = String(t.date || '').slice(0, 10);
+    if (tDate >= riderMonIso && tDate <= riderSunIso && Number(t.amount || 0) > 0 && String(t.category || '').includes('Rider')) {
+      riderWorkedDateSet.add(tDate);
+    }
+  }
+  const riderWorkedDates = Array.from(riderWorkedDateSet);
   const riderFlexSchedule = analyzeFlexibleWorkWeek({
     todayIso: todayRiderIso,
     workDaysPerWeek: Number(strictSaverConfig?.work_days_per_week || 6),
@@ -1635,6 +1639,7 @@ app.get('/rider', async (c) => {
     toast,
     usd_to_kes: USD_TO_KES,
     current_currency: userCurrency,
+    today: todayRiderIso,
     username,
     email: userIdentifier,
     is_logged_in: isLoggedIn,
@@ -1687,7 +1692,7 @@ app.get('/trader', async (c) => {
   const traderLogs = getSavedTraderLogs(c);
   const traderCredits = getSavedTraderCredits(c);
   const userCurrency = getCookie(c, 'finatrack_currency') === 'USD' ? 'USD' : 'Ksh';
-  const todayTraderIso = new Date().toISOString().slice(0, 10);
+  const todayTraderIso = getNairobiTodayIso();
   const minSales = traderConfig.flex_sales_min_kes || Math.max(1500, traderConfig.default_restock_kes + traderConfig.daily_profit_target - 500);
   const maxSales = Math.max(minSales, traderConfig.flex_sales_max_kes || minSales + 2000);
   const traderDailyQuest = computeDailyQuest({

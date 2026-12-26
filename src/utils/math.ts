@@ -16,6 +16,45 @@ export function formatMoney(val: number | string | Decimal | null | undefined, d
   return toDecimal(val).toFixed(decimals);
 }
 
+const NAIROBI_OFFSET_MS = 3 * 60 * 60 * 1000; // Africa/Nairobi is UTC+3 year-round (no DST)
+
+/**
+ * Returns today's calendar date (YYYY-MM-DD) in Africa/Nairobi (EAT, UTC+3).
+ * Safe on Cloudflare Workers (UTC) and local machines in any timezone.
+ */
+export function getNairobiTodayIso(now: Date = new Date()): string {
+  const eat = new Date(now.getTime() + NAIROBI_OFFSET_MS);
+  return eat.toISOString().slice(0, 10);
+}
+
+/**
+ * Returns today's day-of-month (1–31) in Africa/Nairobi (EAT, UTC+3).
+ */
+export function getNairobiCurrentDay(now: Date = new Date()): number {
+  const eat = new Date(now.getTime() + NAIROBI_OFFSET_MS);
+  return eat.getUTCDate();
+}
+
+/**
+ * Pure UTC-noon calculation of Monday–Sunday ISO bounds for a given YYYY-MM-DD date.
+ */
+export function getWeekBoundsIso(dateIso: string): { mondayIso: string; sundayIso: string; dayOfWeek: number } {
+  const clean = /^\d{4}-\d{2}-\d{2}$/.test(String(dateIso || '').slice(0, 10))
+    ? String(dateIso).slice(0, 10)
+    : getNairobiTodayIso();
+  const dt = new Date(`${clean}T12:00:00Z`);
+  const dayOfWeek = isNaN(dt.getTime()) ? 0 : (dt.getUTCDay() + 6) % 7; // 0 = Mon, 6 = Sun
+  const mon = new Date(dt);
+  mon.setUTCDate(dt.getUTCDate() - dayOfWeek);
+  const sun = new Date(mon);
+  sun.setUTCDate(mon.getUTCDate() + 6);
+  return {
+    mondayIso: mon.toISOString().slice(0, 10),
+    sundayIso: sun.toISOString().slice(0, 10),
+    dayOfWeek,
+  };
+}
+
 export function formatMoneyDisplay(val: number | string | Decimal | null | undefined, currency = 'Ksh'): string {
   const dec = toDecimal(val);
   const num = parseFloat(dec.toFixed(2));
@@ -601,7 +640,11 @@ export function analyzeFlexibleWorkWeek(params: {
   const workDaysPerWeek = Math.min(7, Math.max(1, Math.round(params.workDaysPerWeek || 6)));
   const preferredOffDay = String(params.preferredOffDay || 'TUESDAY').toUpperCase().trim();
   const explicitRestDays = Array.isArray(params.explicitRestDays) ? params.explicitRestDays : [];
-  const workedSet = new Set((params.workedDatesThisWeek || []).filter(Boolean));
+  const workedSet = new Set(
+    (params.workedDatesThisWeek || [])
+      .map((d) => String(d || '').slice(0, 10))
+      .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d))
+  );
 
   const todayDate = new Date(`${params.todayIso}T12:00:00Z`);
   const dayOfWeek = isNaN(todayDate.getTime()) ? 0 : (todayDate.getUTCDay() + 6) % 7; // 0 = Mon, 6 = Sun

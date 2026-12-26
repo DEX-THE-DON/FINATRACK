@@ -6,7 +6,8 @@ import {
   calculateShiftHours,
   parseTimeToMinutes,
   formatMoney,
-  allocateWaterfallSplit
+  allocateWaterfallSplit,
+  getNairobiTodayIso
 } from '../utils/math';
 import { Decimal } from 'decimal.js';
 import { getPaystackConfig, isPaystackServerConfigured, isUserPaywalled, verifyPaystackPayment } from '../utils/paystack';
@@ -180,7 +181,9 @@ export function resolveEffectiveRiderLogs(c: any, dbLogs: any[]): any[] {
       merged.set(String(l.id), l);
     }
   }
-  return Array.from(merged.values()).sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+  return Array.from(merged.values())
+    .map((l) => ({ ...l, date: String(l.date || '').slice(0, 10) }))
+    .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
 }
 
 export function findShiftLinkedTransaction(log: any, existingTxs: any[] = []): any | null {
@@ -1329,7 +1332,8 @@ riderRoutes.post('/rider/logs', async (c) => {
   const powerType = isEvSelection
     ? 'ELECTRIC'
     : String(body['power_type'] || 'PETROL').toUpperCase();
-  const logDate = String(body['date'] || new Date().toISOString().slice(0, 10));
+  const rawLogDate = String(body['date'] || '').trim().slice(0, 10);
+  const logDate = /^\d{4}-\d{2}-\d{2}$/.test(rawLogDate) ? rawLogDate : getNairobiTodayIso();
   const startTime = body['start_time'] ? String(body['start_time']).trim() : null;
   const endTime = body['end_time'] ? String(body['end_time']).trim() : null;
 
@@ -1896,6 +1900,72 @@ riderRoutes.post('/rider/logs/sync-all', async (c) => {
   const warnPart = failedCount > 0 ? ` (${failedCount} failed — retry shortly)` : '';
   return c.redirect(
     `/rider?toast=${encodeURIComponent(`✅ Synced ${syncedCount} shift${syncedCount === 1 ? '' : 's'} to Finance Hub${accPart}${warnPart}`)}#shift-history-card`,
+    303
+  );
+});
+
+riderRoutes.post('/rider/logs/update-date/:id', async (c) => {
+  const { supabase, userId } = await getRequestContext(c);
+  const id = String(c.req.param('id') || '').trim();
+  const body = (await c.req.parseBody().catch(() => ({}))) as Record<string, any>;
+  const rawDate = String(body['date'] || '').trim().slice(0, 10);
+
+  if (!id || !/^\d{4}-\d{2}-\d{2}$/.test(rawDate)) {
+    return c.redirect('/rider?toast=' + encodeURIComponent('⚠️ Please select a valid shift date (YYYY-MM-DD).') + '#shift-history-card', 303);
+  }
+
+  let updatedAny = false;
+  try {
+    if (isUuidString(id)) {
+      const { data: updatedLog } = await scopeQueryByOwner(
+        supabase.from('rider_logs').update({ date: rawDate }).eq('id', id),
+        userId
+      ).select('id').single();
+      if (updatedLog) updatedAny = true;
+    }
+  } catch (e) {}
+
+  // Update cookie copy so merged logs reflect the new date immediately
+  const cookieLogs = getSavedRiderLogs(c);
+  const cookieIdx = cookieLogs.findIndex((l: any) => String(l.id) === id);
+  if (cookieIdx >= 0) {
+    cookieLogs[cookieIdx] = { ...cookieLogs[cookieIdx], date: rawDate };
+    saveRiderLogsCookie(c, cookieLogs);
+    updatedAny = true;
+  }
+
+  if (!updatedAny) {
+    return c.redirect('/rider?toast=' + encodeURIComponent('⚠️ Shift record not found.') + '#shift-history-card', 303);
+  }
+
+  // Keep linked Finance Hub transactions synced to the corrected shift date
+  try {
+    let { data: shiftTxs } = await scopeQueryByOwner(
+      supabase.from('transactions').select('id, description').eq('rider_log_id', id),
+      userId
+    );
+    let txIdsToUpdate: string[] = (shiftTxs || []).map((t: any) => t.id).filter(Boolean);
+    if (txIdsToUpdate.length === 0) {
+      const { data: userTxs } = await scopeQueryByOwner(
+        supabase.from('transactions').select('id, description'),
+        userId
+      ).limit(300);
+      const bracketTag = `[${id}]`;
+      txIdsToUpdate = (userTxs || [])
+        .filter((t: any) => String(t.description || '').includes(bracketTag))
+        .map((t: any) => t.id)
+        .filter(Boolean);
+    }
+    if (txIdsToUpdate.length > 0) {
+      await scopeQueryByOwner(
+        supabase.from('transactions').update({ date: rawDate }).in('id', txIdsToUpdate),
+        userId
+      );
+    }
+  } catch (e) {}
+
+  return c.redirect(
+    `/rider?toast=${encodeURIComponent(`📅 Shift date updated to ${rawDate} (Finance Hub & weekly work-day counter synced!)`)}#shift-history-card`,
     303
   );
 });

@@ -584,6 +584,67 @@ async function runTests() {
   assert.strictEqual(Number(inMemoryStore.accounts.find((a: any) => a.id === loanAcc.id)?.balance), 21000, 'Salaried loan edit delta must CREDIT +250 to 21,000');
 
   console.log('✅ Loan edit, partial payments & synced account Debit/Credit verified across Finance + Salaried hubs');
+
+  // 9. Weekly Work-Day Counter, Duplicate-Date Warning & Shift Date Editor (/rider/logs/update-date/:id)
+  const { getNairobiTodayIso, getWeekBoundsIso } = await import('./math');
+  const wkInit = await app.fetch(new Request('http://localhost/signup'));
+  let wkJar = mergeJar(getSetCookies(wkInit));
+  const wkEmail = `week-fix-${Date.now()}@example.com`;
+  const wkSignup = await postForm(
+    '/auth/signup',
+    { full_name: 'Week Fix Rider', email: wkEmail, password: 'StrongPassword123!' },
+    wkJar
+  );
+  wkJar = mergeJar(getSetCookies(wkSignup), wkJar);
+  const wkUser = inMemoryStore.users.find((u: any) => u.email === wkEmail);
+  assert.ok(wkUser, 'Week test user must exist');
+
+  const todayEat = getNairobiTodayIso();
+  const { mondayIso: wkMon } = getWeekBoundsIso(todayEat);
+  const addDays = (iso: string, delta: number) => {
+    const dt = new Date(`${iso}T12:00:00Z`);
+    dt.setUTCDate(dt.getUTCDate() + delta);
+    return dt.toISOString().slice(0, 10);
+  };
+  const dMon = wkMon;
+  const dTue = addDays(wkMon, 1);
+  const dWed = addDays(wkMon, 2);
+
+  // Log 3 shifts: Mon, Wed, and a duplicate Wed (simulating Tue entered late with Wed's date!)
+  const shA = await postForm('/rider/logs', { date: dMon, start_time: '08:00', end_time: '16:00', total_earned: '2000', fuel_cost: '300' }, wkJar);
+  wkJar = mergeJar(getSetCookies(shA), wkJar);
+  const shB = await postForm('/rider/logs', { date: dWed, start_time: '08:00', end_time: '16:00', total_earned: '2100', fuel_cost: '300' }, wkJar);
+  wkJar = mergeJar(getSetCookies(shB), wkJar);
+  const shC = await postForm('/rider/logs', { date: dWed, start_time: '10:00', end_time: '18:00', total_earned: '2200', fuel_cost: '300' }, wkJar);
+  wkJar = mergeJar(getSetCookies(shC), wkJar);
+
+  // Verify quick date chips & duplicate-date warning show 2/6 Work Days Done (3 shifts on 2 dates)
+  const wkRiderDup = await (await app.fetch(new Request('http://localhost/rider', { headers: { Cookie: cookieHeader(wkJar) } }))).text();
+  assert.ok(wkRiderDup.includes('2/6 Work Days Done'), 'Duplicate Wed dates must show 2/6 Work Days Done');
+  assert.ok(wkRiderDup.includes('3 shifts on 2 dates'), 'Rider Hub must warn when 3 shifts share 2 dates');
+  assert.ok(wkRiderDup.includes('Yesterday ('), 'Shift Date picker must render 1-tap Yesterday chip');
+
+  // Move the duplicate Wed shift (2100) to Tue via /rider/logs/update-date/:id
+  const dupShift = inMemoryStore.rider_logs.find((l: any) => l.user_id === wkUser.id && Number(l.total_earned) === 2100);
+  assert.ok(dupShift, 'Duplicate shift row must exist');
+  const mvRes = await postForm(`/rider/logs/update-date/${dupShift.id}`, { date: dTue }, wkJar);
+  assert.strictEqual(mvRes.status, 303, 'update-date must redirect');
+  wkJar = mergeJar(getSetCookies(mvRes), wkJar);
+
+  // Linked Finance Hub transaction date must also move to Tue
+  const linkedTxAfter = inMemoryStore.transactions.find(
+    (t: any) => t.user_id === wkUser.id && (String(t.rider_log_id || '') === String(dupShift.id) || String(t.description || '').includes(`[${dupShift.id}]`))
+  );
+  assert.ok(linkedTxAfter && linkedTxAfter.date === dTue, `Linked tx date must move to ${dTue}, got ${linkedTxAfter?.date}`);
+
+  // BOTH Rider Hub AND Finance Hub must now show 3/6 Work Days Done!
+  const wkRiderFixed = await (await app.fetch(new Request('http://localhost/rider', { headers: { Cookie: cookieHeader(wkJar) } }))).text();
+  const wkHomeFixed = await (await app.fetch(new Request('http://localhost/', { headers: { Cookie: cookieHeader(wkJar) } }))).text();
+  assert.ok(wkRiderFixed.includes('3/6 Work Days Done'), 'Rider Hub must update to 3/6 Work Days Done after date fix');
+  assert.ok(!wkRiderFixed.includes('shifts on '), 'Duplicate date warning must clear once dates are unique');
+  assert.ok(wkHomeFixed.includes('3/6 Work Days Done'), 'Finance Hub must match Rider Hub at 3/6 Work Days Done');
+
+  console.log('✅ Weekly work-day counter, EAT quick date chips, duplicate-date warning & shift date editor passed');
   console.log('🎉 FULL-HOUSE SWEEP PASSED 100%!');
 }
 

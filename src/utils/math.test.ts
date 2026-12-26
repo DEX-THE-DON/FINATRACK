@@ -283,6 +283,26 @@ console.assert(britam40k.dailyWhtTax === 1.97, `Britam 40k daily WHT should be 1
 console.assert(britam40k.dailyNet === 11.18, `Britam 40k daily net should be 11.18 (>= Ksh 11/day), got ${britam40k.dailyNet}`);
 console.log(`✅ Britam MMF (Ksh 40,000 @ ${britam40k.grossRatePa}% gross / ${britam40k.netRatePa}% net): Gross=Ksh ${britam40k.dailyGross}/d, WHT=-Ksh ${britam40k.dailyWhtTax}/d, Net Added Daily=+Ksh ${britam40k.dailyNet}/d, 30-Day Compounded=+Ksh ${britam40k.monthlyNetCompounded}`);
 
+// Test 22: Africa/Nairobi (EAT, UTC+3) date helpers & week-bounds normalization
+import { getNairobiTodayIso, getNairobiCurrentDay, getWeekBoundsIso } from './math';
+const thuMorningEatInUtc = new Date('2026-12-23T22:30:00Z'); // 2026-12-24 01:30 EAT (Thursday morning!)
+console.assert(getNairobiTodayIso(thuMorningEatInUtc) === '2026-12-24', `Expected 2026-12-24 in EAT, got ${getNairobiTodayIso(thuMorningEatInUtc)}`);
+console.assert(getNairobiCurrentDay(thuMorningEatInUtc) === 24, `Expected day 24 in EAT, got ${getNairobiCurrentDay(thuMorningEatInUtc)}`);
+const monMorningEatInUtc = new Date('2026-12-20T21:30:00Z'); // 2026-12-21 00:30 EAT (Monday morning!)
+const monIso = getNairobiTodayIso(monMorningEatInUtc);
+console.assert(monIso === '2026-12-21', `Expected 2026-12-21 Monday in EAT, got ${monIso}`);
+const monBounds = getWeekBoundsIso(monIso);
+console.assert(monBounds.mondayIso === '2026-12-21' && monBounds.sundayIso === '2026-12-27', `Wrong week bounds: ${JSON.stringify(monBounds)}`);
+const tsFlex = analyzeFlexibleWorkWeek({
+  todayIso: '2026-12-24',
+  workDaysPerWeek: 6,
+  preferredOffDay: 'TUESDAY',
+  explicitRestDays: [],
+  workedDatesThisWeek: ['2026-12-21T00:00:00.000Z', '2026-12-22', '2026-12-23T08:00:00Z'],
+});
+console.assert(tsFlex.daysWorkedThisWeek === 3, `Expected 3 days worked (normalized timestamps), got ${tsFlex.daysWorkedThisWeek}`);
+console.log('✅ Nairobi EAT (UTC+3) Date, Week Bounds & Timestamp Normalization verified');
+
 console.log('🎉 ALL PRECISION MATH TESTS PASSED 100%!');
 
 

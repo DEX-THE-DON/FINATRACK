@@ -5,6 +5,7 @@ import {
   computeFuelEfficiencyDrift,
   buildWeeklyHustleScorecard,
 } from '../utils/riderTools';
+import { getNairobiTodayIso, getWeekBoundsIso } from '../utils/math';
 
 export function renderRiderDashboard(data: any): string {
   const {
@@ -47,7 +48,7 @@ export function renderRiderDashboard(data: any): string {
     toast = '',
     usd_to_kes = 129.0,
     current_currency = 'Ksh',
-    today = new Date().toISOString().slice(0, 10),
+    today = getNairobiTodayIso(),
     username = 'Member',
     email = '',
     is_logged_in = false,
@@ -195,19 +196,32 @@ export function renderRiderDashboard(data: any): string {
   const silverExtraTargetKes = weeklyExtraTargetKes;
   const beastExtraTargetKes = Math.round(weeklyExtraTargetKes * 1.5);
 
-  const nowDateObj = new Date(today + 'T12:00:00Z');
-  const currentDayOfWeek = (nowDateObj.getUTCDay() + 6) % 7; // 0 = Mon, 6 = Sun
-  const mondayDateObj = new Date(nowDateObj);
-  mondayDateObj.setUTCDate(nowDateObj.getUTCDate() - currentDayOfWeek);
-  const currentWeekMondayStr = mondayDateObj.toISOString().slice(0, 10);
+  const { mondayIso: currentWeekMondayStr, sundayIso: currentWeekSundayStr, dayOfWeek: currentDayOfWeek } = getWeekBoundsIso(today);
+  const shiftDateOffsetInfo = (offsetDays: number) => {
+    const dt = new Date(`${String(today).slice(0, 10)}T12:00:00Z`);
+    dt.setUTCDate(dt.getUTCDate() + offsetDays);
+    const iso = dt.toISOString().slice(0, 10);
+    const dayShort = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][dt.getUTCDay()];
+    return { iso, dayShort };
+  };
+  const quickTodayInfo = shiftDateOffsetInfo(0);
+  const quickYesterdayInfo = shiftDateOffsetInfo(-1);
+  const quick2DaysAgoInfo = shiftDateOffsetInfo(-2);
 
-  const thisWeekShifts = (rider_logs || []).filter((l: any) => String(l.date || '') >= currentWeekMondayStr);
+  const thisWeekShifts = (rider_logs || []).filter((l: any) => {
+    const dStr = String(l.date || '').slice(0, 10);
+    return dStr >= currentWeekMondayStr && dStr <= currentWeekSundayStr;
+  });
+  const thisWeekEarnedShiftsCount = thisWeekShifts.filter((l: any) => Number(l.total_earned || 0) > 0).length;
   const dailyNetByDate = new Map<string, number>();
   for (const l of thisWeekShifts) {
-    const dStr = String(l.date || '');
+    const dStr = String(l.date || '').slice(0, 10);
+    if (!dStr) continue;
     const exp = Number(l.fuel_cost || 0) + Number(l.food_spent || 0) + Number(l.airtime_spent || 0) + Number(l.misc_expenses || 0) + Number(l.maintenance_cost || 0);
     const net = Math.max(0, Number(l.total_earned || 0) - exp);
-    dailyNetByDate.set(dStr, (dailyNetByDate.get(dStr) || 0) + net);
+    if (Number(l.total_earned || 0) > 0) {
+      dailyNetByDate.set(dStr, (dailyNetByDate.get(dStr) || 0) + net);
+    }
   }
 
   let thisWeekNetEarned = 0;
@@ -224,7 +238,10 @@ export function renderRiderDashboard(data: any): string {
     if (extraPart > 0) extraStreakDaysCount += 1;
   }
 
-  const uniqueDaysLoggedThisWeek = dailyNetByDate.size;
+  const uniqueDaysLoggedThisWeek = flex_schedule && Number.isFinite(Number(flex_schedule.daysWorkedThisWeek))
+    ? Number(flex_schedule.daysWorkedThisWeek)
+    : dailyNetByDate.size;
+  const hasDuplicateShiftDatesThisWeek = thisWeekEarnedShiftsCount > uniqueDaysLoggedThisWeek;
   const preferredOffDay = String(strict_saver_config?.preferred_off_day || 'TUESDAY').toUpperCase();
   const isRestDayToday = flex_schedule ? Boolean(flex_schedule.isRestDayToday) : (currentDayOfWeek === 6 && workDaysPerWeek <= 6);
   const restDayLabel = flex_schedule?.restDayLabel || 'Flexible Off Day';
@@ -3884,7 +3901,7 @@ export function renderRiderDashboard(data: any): string {
                             ❄️ ${Number(quest_streak.frozenRestDaysCount)} rest frozen
                         </span>` : ''}
                         <span class="px-2.5 py-1 rounded-xl border ${quest_streak.chestColorClass}">
-                            ${escapeHtml(quest_streak.chestIcon)} ${escapeHtml(quest_streak.chestLabel)} (${Number(quest_streak.cardsHitThisWeek || 0)}/${Number(quest_streak.totalDeckCards || 6)} cards)
+                            ${escapeHtml(quest_streak.chestIcon)} ${escapeHtml(quest_streak.chestLabel)} (${Number(quest_streak.cardsHitThisWeek || 0)}/${Number(quest_streak.totalDeckCards || 6)} cards hit)
                         </span>
                         ${quest_streak.guiltFreeTreatKes > 0 ? `
                         <span class="px-2.5 py-1 rounded-xl bg-emerald-500/20 text-emerald-200 border border-emerald-400/50">
@@ -4178,6 +4195,11 @@ export function renderRiderDashboard(data: any): string {
                             <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-800 text-gray-200 border border-slate-700">
                                 ${uniqueDaysLoggedThisWeek}/${workDaysPerWeek} Work Days Done
                             </span>
+                            ${hasDuplicateShiftDatesThisWeek ? `
+                            <a href="#shift-history-card" class="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-amber-500/20 text-amber-300 border border-amber-400/50 hover:bg-amber-500/30 transition">
+                                ⚠️ ${thisWeekEarnedShiftsCount} shifts on ${uniqueDaysLoggedThisWeek} date${uniqueDaysLoggedThisWeek === 1 ? '' : 's'} — edit date?
+                            </a>
+                            ` : ''}
                             ${flex_schedule?.learnedPeakDay ? `
                             <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
                                 🧠 Peak: ${escapeHtml(flex_schedule.learnedPeakDay.charAt(0) + flex_schedule.learnedPeakDay.slice(1).toLowerCase())}s
@@ -5252,8 +5274,13 @@ export function renderRiderDashboard(data: any): string {
                 </div>
 
                 <div>
-                    <label class="block text-xs font-semibold text-gray-600 dark:text-gray-400 mb-1">Shift Date</label>
-                    <input type="date" name="date" value="${today}" class="w-full p-2.5 border dark:border-gray-700 dark:bg-gray-800 rounded-xl text-base sm:text-sm font-semibold" required>
+                    <label class="block text-xs font-semibold text-gray-600 dark:text-gray-400 mb-1">Shift Date (EAT)</label>
+                    <input type="date" id="shift_date_input" name="date" value="${today}" class="w-full p-2.5 border dark:border-gray-700 dark:bg-gray-800 rounded-xl text-base sm:text-sm font-semibold" required>
+                    <div class="flex flex-wrap gap-1 mt-1.5">
+                        <button type="button" onclick="var el=document.getElementById('shift_date_input'); if(el) el.value='${quickTodayInfo.iso}';" class="px-2 py-0.5 rounded-md bg-blue-50 dark:bg-blue-950/70 hover:bg-blue-100 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800 text-[10px] font-bold transition">Today (${quickTodayInfo.dayShort})</button>
+                        <button type="button" onclick="var el=document.getElementById('shift_date_input'); if(el) el.value='${quickYesterdayInfo.iso}';" class="px-2 py-0.5 rounded-md bg-amber-50 dark:bg-amber-950/70 hover:bg-amber-100 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 text-[10px] font-bold transition">Yesterday (${quickYesterdayInfo.dayShort})</button>
+                        <button type="button" onclick="var el=document.getElementById('shift_date_input'); if(el) el.value='${quick2DaysAgoInfo.iso}';" class="px-2 py-0.5 rounded-md bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 text-gray-700 dark:text-gray-300 border border-gray-200 dark:border-gray-700 text-[10px] font-bold transition">${quick2DaysAgoInfo.dayShort}</button>
+                    </div>
                 </div>
 
                 <!-- Shift Start & End Times -->
@@ -6934,6 +6961,9 @@ export function renderRiderDashboard(data: any): string {
                                     ${l.finance_synced
                                       ? `<span class="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/60">✅ Synced${l.synced_account_name ? ' • ' + escapeHtml(l.synced_account_name) : ''}</span>`
                                       : `<form action="/rider/logs/sync/${escapeHtml(l.id)}" method="POST" class="inline"><button type="submit" class="px-2 py-0.5 bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-full text-[10px] font-black transition active:scale-95 cursor-pointer">🔄 Sync to Finance</button></form>`}
+                                    <button type="button" onclick="document.getElementById('shift-edit-date-m-${escapeHtml(String(l.id || '').replace(/[^a-zA-Z0-9_-]/g, ''))}')?.classList.toggle('hidden')" class="px-2 py-0.5 bg-indigo-50 dark:bg-indigo-950/60 hover:bg-indigo-100 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800/60 rounded-lg text-[10px] font-bold transition active:scale-95">
+                                        ✏️ Date
+                                    </button>
                                     <button type="button" onclick="shareStintWhatsApp('${escapeHtml(String(l.date || '').replace(/['\\]/g, ''))}', '${escapeHtml(String(l.start_time || '11:00').replace(/['\\]/g, ''))}', '${escapeHtml(String(l.end_time || '22:00').replace(/['\\]/g, ''))}', ${Number(l.shift_hours) || 8}, ${Number(l.trips_completed) || 0}, ${Number(l.total_earned) || 0}, ${Number(l.fuel_cost) || 0}, ${Number(l.food_spent) || 0}, ${Number(l.airtime_spent) || 0}, ${Number(l.misc_expenses) || 0}, ${Number(netShiftRemittance) || 0}, '${escapeHtml(String(l.power_type || 'PETROL').replace(/['\\]/g, ''))}', '${escapeHtml(String(active_bike ? active_bike.plate_number : '').replace(/['\\]/g, ''))}')" class="px-2.5 py-1 bg-emerald-50 dark:bg-emerald-950/60 hover:bg-emerald-100 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/60 rounded-lg text-xs font-bold transition flex items-center gap-1 active:scale-95">
                                         <span>📲 Share Stint</span>
                                     </button>
@@ -6942,6 +6972,10 @@ export function renderRiderDashboard(data: any): string {
                                     <button type="submit" class="text-rose-400 hover:text-rose-600 font-bold text-xs p-1">Delete ✕</button>
                                 </form>
                             </div>
+                            <form id="shift-edit-date-m-${escapeHtml(String(l.id || '').replace(/[^a-zA-Z0-9_-]/g, ''))}" action="/rider/logs/update-date/${escapeHtml(l.id)}" method="POST" class="hidden flex items-center gap-1.5 pt-1.5 border-t border-dashed border-indigo-200 dark:border-indigo-900">
+                                <input type="date" name="date" value="${escapeHtml(String(l.date || '').slice(0, 10))}" class="flex-1 p-1.5 bg-white dark:bg-gray-900 border border-indigo-300 dark:border-indigo-700 rounded-lg text-xs font-bold text-gray-900 dark:text-white" required>
+                                <button type="submit" class="px-2.5 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg text-[10px] font-black transition active:scale-95">Save Date</button>
+                            </form>
                         </div>`;
                     }).join('')}
                 </div>
@@ -6969,7 +7003,16 @@ export function renderRiderDashboard(data: any): string {
                                 const isHidden = idx >= shiftLimit;
                                 return `
                             <tr class="shift-item shift-desktop-item hover:bg-gray-50 dark:hover:bg-gray-800/40 transition ${isHidden ? 'hidden' : ''}" data-power-type="${isElectric ? 'ELECTRIC' : 'PETROL'}">
-                                <td class="p-4 font-medium">${escapeHtml(l.date)}</td>
+                                <td class="p-4 font-medium">
+                                    <div class="flex items-center gap-1.5">
+                                        <span>${escapeHtml(String(l.date || '').slice(0, 10))}</span>
+                                        <button type="button" onclick="document.getElementById('shift-edit-date-d-${escapeHtml(String(l.id || '').replace(/[^a-zA-Z0-9_-]/g, ''))}')?.classList.toggle('hidden')" title="Change shift date" class="text-[10px] text-indigo-600 dark:text-indigo-400 hover:underline font-bold">✏️</button>
+                                    </div>
+                                    <form id="shift-edit-date-d-${escapeHtml(String(l.id || '').replace(/[^a-zA-Z0-9_-]/g, ''))}" action="/rider/logs/update-date/${escapeHtml(l.id)}" method="POST" class="hidden flex items-center gap-1 mt-1.5">
+                                        <input type="date" name="date" value="${escapeHtml(String(l.date || '').slice(0, 10))}" class="p-1 bg-white dark:bg-gray-900 border border-indigo-300 dark:border-indigo-700 rounded-md text-[11px] font-bold text-gray-900 dark:text-white" required>
+                                        <button type="submit" class="px-2 py-1 bg-indigo-600 hover:bg-indigo-500 text-white rounded-md text-[10px] font-black transition">Save</button>
+                                    </form>
+                                </td>
                                 <td class="p-4">
                                     <div class="flex flex-col gap-1 items-start">
                                         <span class="px-2 py-0.5 rounded-full bg-blue-100 dark:bg-blue-950 text-blue-700 dark:text-blue-300 font-bold whitespace-nowrap">
