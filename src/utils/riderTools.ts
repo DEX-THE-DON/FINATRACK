@@ -468,7 +468,7 @@ function resolveShiftHoursAndMidHour(log: any): { hours: number; midHour: number
     const midMins = (startM + diff / 2) % (24 * 60);
     return { hours, midHour: midMins / 60 };
   }
-  const explicitHrs = Number(log?.hours_worked ?? log?.duration_hours ?? 0);
+  const explicitHrs = Number(log?.shift_hours ?? log?.hours_worked ?? log?.duration_hours ?? 0);
   if (Number.isFinite(explicitHrs) && explicitHrs > 0 && explicitHrs <= 20) {
     return { hours: explicitHrs, midHour: 13 };
   }
@@ -484,13 +484,74 @@ function classifyWindowLabel(midHour: number): string {
 
 function normalizePlatformName(raw?: string | null): string {
   const s = String(raw || '').trim();
-  if (!s) return 'General';
+  if (!s || s.toUpperCase() === 'ALL') return 'General';
+  if (/uber.*(delivery|eats)/i.test(s)) return 'Uber Eats';
   if (/uber/i.test(s)) return 'Uber';
+  if (/bolt.*(delivery|food)/i.test(s)) return 'Bolt Food';
   if (/bolt/i.test(s)) return 'Bolt';
   if (/glovo/i.test(s)) return 'Glovo';
+  if (/faras/i.test(s)) return 'Faras';
+  if (/yego/i.test(s)) return 'Yego';
+  if (/indrive/i.test(s)) return 'inDrive';
   if (/little/i.test(s)) return 'Little';
-  if (/private|errand/i.test(s)) return 'Private Errands';
+  if (/private|errand|boda/i.test(s)) return 'Private / Boda';
   return s.slice(0, 24);
+}
+
+function resolveShiftPlatform(log: any): string {
+  const rawChannel = String(log?.channel || '').trim();
+  if (rawChannel && rawChannel.toUpperCase() !== 'ALL') {
+    return normalizePlatformName(rawChannel);
+  }
+  const rawPlat = String(log?.platform || log?.primary_platform || '').trim();
+  if (rawPlat && rawPlat.toUpperCase() !== 'ALL') {
+    return normalizePlatformName(rawPlat);
+  }
+  const splits: Array<[string, number]> = [
+    ['Uber', Number(log?.uber_earned || 0)],
+    ['Bolt', Number(log?.bolt_earned || 0)],
+    ['Glovo', Number(log?.glovo_earned || 0)],
+    ['Faras', Number(log?.faras_earned || 0)],
+    ['Yego', Number(log?.yego_earned || 0)],
+    ['Little', Number(log?.little_earned || 0)],
+    ['Private / Boda', Number(log?.direct_cash_earned || 0)],
+  ];
+  splits.sort((a, b) => b[1] - a[1]);
+  if (splits[0][1] > 0) return splits[0][0];
+  return 'General';
+}
+
+export function getIsoWeekNumber(dateIso: string): number {
+  const clean = /^\d{4}-\d{2}-\d{2}$/.test(String(dateIso || '').slice(0, 10))
+    ? String(dateIso).slice(0, 10)
+    : new Date().toISOString().slice(0, 10);
+  const dt = new Date(`${clean}T12:00:00Z`);
+  if (Number.isNaN(dt.getTime())) return 1;
+  const dayNum = dt.getUTCDay() || 7;
+  dt.setUTCDate(dt.getUTCDate() + 4 - dayNum);
+  const yearStart = new Date(Date.UTC(dt.getUTCFullYear(), 0, 1));
+  return Math.ceil((((dt.getTime() - yearStart.getTime()) / 86400000) + 1) / 7);
+}
+
+export function formatScorecardWeekLabel(mondayIso: string): string {
+  const clean = /^\d{4}-\d{2}-\d{2}$/.test(String(mondayIso || '').slice(0, 10))
+    ? String(mondayIso).slice(0, 10)
+    : new Date().toISOString().slice(0, 10);
+  const mon = new Date(`${clean}T12:00:00Z`);
+  if (Number.isNaN(mon.getTime())) return `Week of ${clean}`;
+  const sun = new Date(mon);
+  sun.setUTCDate(mon.getUTCDate() + 6);
+  const wkNum = getIsoWeekNumber(clean);
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const monM = months[mon.getUTCMonth()];
+  const sunM = months[sun.getUTCMonth()];
+  const monD = mon.getUTCDate();
+  const sunD = sun.getUTCDate();
+  const sunY = sun.getUTCFullYear();
+  const rangeStr = mon.getUTCMonth() === sun.getUTCMonth()
+    ? `${monM} ${monD}–${sunD}, ${sunY}`
+    : `${monM} ${monD}–${sunM} ${sunD}, ${sunY}`;
+  return `Week ${wkNum} • ${rangeStr}`;
 }
 
 /**
@@ -524,7 +585,9 @@ export function computeBestHoursAndDays(shiftLogs: any[]): BestHoursAndDaysRepor
     const fuel = Number(log.fuel_cost ?? 0) || 0;
     const food = Number(log.food_spent ?? 0) || 0;
     const air = Number(log.airtime_spent ?? 0) || 0;
-    const net = gross - fuel - food - air;
+    const maint = Number(log.maintenance_cost ?? 0) || 0;
+    const misc = Number(log.misc_expenses ?? 0) || 0;
+    const net = gross - fuel - food - air - maint - misc;
     const km = Math.max(0, Number(log.kilometers ?? log.km_driven ?? 0) || 0);
     const { hours, midHour } = resolveShiftHoursAndMidHour(log);
 
@@ -545,7 +608,7 @@ export function computeBestHoursAndDays(shiftLogs: any[]): BestHoursAndDaysRepor
     curW.count += 1;
     winMap.set(winLabel, curW);
 
-    const plat = normalizePlatformName(log.platform || log.primary_platform);
+    const plat = resolveShiftPlatform(log);
     const curP = platMap.get(plat) || { net: 0, hrs: 0, km: 0, count: 0 };
     curP.net += net;
     curP.hrs += hours;
@@ -864,8 +927,11 @@ export interface WeeklyScorecardOptions {
   weekLabel: string;
   shiftsCount: number;
   workDaysPerWeek: number;
+  daysWorkedIn7?: number;
   totalGrossKes: number;
   totalNetKes: number;
+  todayGrossKes?: number;
+  todayNetKes?: number;
   totalKm: number;
   avgNetPerHr: number;
   bestDayLabel: string;
@@ -881,6 +947,9 @@ export interface WeeklyScorecardOptions {
 export function buildWeeklyHustleScorecard(opts: WeeklyScorecardOptions): { fullText: string; privacyText: string } {
   const gross = Math.round(Number(opts.totalGrossKes) || 0).toLocaleString();
   const net = Math.round(Number(opts.totalNetKes) || 0).toLocaleString();
+  const hasToday = opts.todayGrossKes !== undefined || opts.todayNetKes !== undefined;
+  const todayGross = Math.round(Number(opts.todayGrossKes) || 0).toLocaleString();
+  const todayNet = Math.round(Number(opts.todayNetKes) || 0).toLocaleString();
   const km = Math.round(Number(opts.totalKm) || 0).toLocaleString();
   const perHr = Math.round(Number(opts.avgNetPerHr) || 0).toLocaleString();
   const bestNet = Math.round(Number(opts.bestDayNetKes) || 0).toLocaleString();
@@ -891,14 +960,15 @@ export function buildWeeklyHustleScorecard(opts: WeeklyScorecardOptions): { full
   const streak = Math.max(0, Math.round(Number(opts.streakDays) || 0));
   const cardsHit = Math.max(0, Math.round(Number(opts.cardsHit) || 0));
   const totalCards = Math.max(1, Math.round(Number(opts.totalCards) || 6));
+  const daysIn7 = opts.daysWorkedIn7 !== undefined ? Math.max(0, Math.round(Number(opts.daysWorkedIn7) || 0)) : opts.shiftsCount;
 
   const fullText = [
     `🏆 FinaTrack Weekly Hustle Scorecard (${wkLabel})`,
     `━━━━━━━━━━━━━━━━━━`,
-    `💰 Gross Earned: Ksh ${gross}`,
-    `🏦 Net Saved: Ksh ${net}`,
+    hasToday ? `💰 Gross: Ksh ${gross} (Today: Ksh ${todayGross})` : `💰 Gross Earned: Ksh ${gross}`,
+    hasToday ? `🏦 Net Saved: Ksh ${net} (Today: Ksh ${todayNet})` : `🏦 Net Saved: Ksh ${net}`,
     `⚡ Avg Yield: Ksh ${perHr}/hr • ${km} km`,
-    `🛵 Shifts: ${opts.shiftsCount}/${opts.workDaysPerWeek} work days`,
+    `🛵 Shifts: ${opts.shiftsCount}/${opts.workDaysPerWeek} work days (${daysIn7}/7)`,
     `🔥 Best Day: ${bestDay} (Ksh ${bestNet} net)`,
     `📱 Top App: ${topApp}`,
     `🎯 Quest Cards: ${cardsHit}/${totalCards} crushed • ${streak}d streak`,
@@ -911,7 +981,7 @@ export function buildWeeklyHustleScorecard(opts: WeeklyScorecardOptions): { full
     `💰 Gross Earned: [Hidden]`,
     `🏦 Net Saved: [Hidden]`,
     `⚡ Distance Logged: ${km} km`,
-    `🛵 Shifts: ${opts.shiftsCount}/${opts.workDaysPerWeek} work days`,
+    `🛵 Shifts: ${opts.shiftsCount}/${opts.workDaysPerWeek} work days (${daysIn7}/7)`,
     `🔥 Best Day: ${bestDay}`,
     `📱 Top App: ${topApp}`,
     `🎯 Quest Cards: ${cardsHit}/${totalCards} crushed • ${streak}d streak`,

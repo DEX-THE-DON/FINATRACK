@@ -11,6 +11,7 @@ import {
   computeFuelEfficiencyDrift,
   buildObligationsAlarmsIcs,
   buildWeeklyHustleScorecard,
+  formatScorecardWeekLabel,
 } from './riderTools';
 
 async function runTests() {
@@ -197,28 +198,43 @@ async function runTests() {
   assert.ok(!obIcs.includes('\r\nBAD:1'), 'CRLF injection must be stripped');
   console.log('✅ 12. buildObligationsAlarmsIcs passed');
 
-  // 13. Weekly Hustle Scorecard (Full & Privacy-Safe)
+  // 13. Weekly Hustle Scorecard (Full & Privacy-Safe) + ISO Week Label + Uber Eats channel detection
+  assert.strictEqual(formatScorecardWeekLabel('2026-12-21'), 'Week 52 • Dec 21–27, 2026');
+  assert.strictEqual(formatScorecardWeekLabel('2026-12-28'), 'Week 53 • Dec 28–Jan 3, 2027');
+
+  const uberEatsBest = computeBestHoursAndDays([
+    { date: '2026-12-21', start_time: '08:00', end_time: '16:00', total_earned: 2500, fuel_cost: 400, food_spent: 150, airtime_spent: 50, kilometers: 90, channel: 'UBER_DELIVERY' },
+    { date: '2026-12-22', start_time: '08:00', end_time: '16:00', total_earned: 2800, fuel_cost: 400, food_spent: 150, airtime_spent: 50, kilometers: 95, channel: 'UBER_DELIVERY_EV' },
+  ]);
+  assert.strictEqual(uberEatsBest.topPlatformByHr?.platform, 'Uber Eats', `Expected Uber Eats from channel, got ${uberEatsBest.topPlatformByHr?.platform}`);
+
   const sc = buildWeeklyHustleScorecard({
-    weekLabel: 'Dec 15–21',
+    weekLabel: formatScorecardWeekLabel('2026-12-21'),
     shiftsCount: 5,
     workDaysPerWeek: 6,
+    daysWorkedIn7: 5,
     totalGrossKes: 11200,
     totalNetKes: 7400,
+    todayGrossKes: 3645,
+    todayNetKes: 2595,
     totalKm: 420,
     avgNetPerHr: 290,
     bestDayLabel: 'Fri',
     bestDayNetKes: 2100,
-    topPlatform: 'Bolt',
+    topPlatform: uberEatsBest.topPlatformByHr?.platform || 'Uber Eats',
     streakDays: 5,
     chestLabel: 'Silver Chest',
     chestIcon: '🥈',
     cardsHit: 5,
     totalCards: 6,
   });
-  assert.ok(sc.fullText.includes('Ksh 11,200') && sc.fullText.includes('Ksh 7,400'));
+  assert.ok(sc.fullText.includes('Week 52 • Dec 21–27, 2026'));
+  assert.ok(sc.fullText.includes('Ksh 11,200') && sc.fullText.includes('Today: Ksh 3,645'));
+  assert.ok(sc.fullText.includes('Ksh 7,400') && sc.fullText.includes('Today: Ksh 2,595'));
+  assert.ok(sc.fullText.includes('Uber Eats') && sc.fullText.includes('5/6 work days (5/7)'));
   assert.ok(sc.privacyText.includes('[Hidden]') && !sc.privacyText.includes('11,200') && !sc.privacyText.includes('7,400'));
   assert.ok(sc.privacyText.includes('Silver Chest') && sc.privacyText.includes('5d streak'));
-  console.log('✅ 13. buildWeeklyHustleScorecard (full + privacy) passed');
+  console.log('✅ 13. buildWeeklyHustleScorecard (ISO week, today/week, Uber Eats & privacy) passed');
 
   // 14. New HTTP Routes, Manifest & Cross-Hub HTML Checks
   for (const ep of ['/finance/alarms.ics', '/salaried/alarms.ics', '/trader/alarms.ics']) {

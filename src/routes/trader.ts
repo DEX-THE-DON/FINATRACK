@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import { getCookie, setCookie } from 'hono/cookie';
 import { AppEnv, getRequestContext, scopeQueryByOwner } from '../db/supabase';
-import { toDecimal } from '../utils/math';
+import { toDecimal, getNairobiTodayIso } from '../utils/math';
 import { buildCookieOptions, parseSafeAmount, parseSafeDate, sanitizeRedirectPath, sanitizeText } from '../utils/security';
 import { computeDailyQuest, DailyTargetMode } from '../utils/dailyQuest';
 import { saveUserPreferences } from '../utils/userPrefs';
@@ -330,7 +330,7 @@ traderRoutes.post('/trader/daily-quest/reroll', async (c) => {
   const body = (await c.req.parseBody().catch(() => ({}))) as Record<string, any>;
   const action = String(body['action'] || 'reroll').trim().toLowerCase();
   const returnTo = sanitizeRedirectPath(body['redirect_to'], '/trader');
-  const todayIso = new Date().toISOString().slice(0, 10);
+  const todayIso = getNairobiTodayIso();
   const current = getTraderConfig(c);
 
   let nextMode: DailyTargetMode = current.sales_target_mode === 'FIXED' ? 'FIXED' : 'FLEX_RANDOM';

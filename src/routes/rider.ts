@@ -2203,7 +2203,7 @@ riderRoutes.post('/rider/daily-quest/reroll', async (c) => {
   const body = (await c.req.parseBody().catch(() => ({}))) as Record<string, any>;
   const action = String(body['action'] || 'reroll').trim().toLowerCase();
   const returnTo = sanitizeRedirectPath(body['redirect_to'] || body['return_to'], '/rider');
-  const todayIso = new Date().toISOString().slice(0, 10);
+  const todayIso = getNairobiTodayIso();
   const thisWeekMon = getMondayIso(todayIso);
   const cloudPrefs = await loadUserPreferences(supabase, userId);
   const existing = getStrictSaverConfig(c, undefined, cloudPrefs?.strict_saver_json);

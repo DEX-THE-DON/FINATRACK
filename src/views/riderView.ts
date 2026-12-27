@@ -4,8 +4,10 @@ import {
   computeBestHoursAndDays,
   computeFuelEfficiencyDrift,
   buildWeeklyHustleScorecard,
+  formatScorecardWeekLabel,
 } from '../utils/riderTools';
 import { getNairobiTodayIso, getWeekBoundsIso } from '../utils/math';
+import { computeDailyQuest, computeQuestStreakAndChest } from '../utils/dailyQuest';
 
 export function renderRiderDashboard(data: any): string {
   const {
@@ -272,37 +274,118 @@ export function renderRiderDashboard(data: any): string {
   // 🧠 Personal Best Hours/Days, Fuel/Battery Efficiency Drift & Weekly Hustle Scorecard
   const bestHoursReport = computeBestHoursAndDays(rider_logs || []);
   const fuelDriftReport = computeFuelEfficiencyDrift(rider_logs || [], activePowerType);
-  const thisWeekGrossEarned = thisWeekShifts.reduce((s: number, l: any) => s + (Number(l.total_earned || 0) || 0), 0);
-  const thisWeekKmTotal = thisWeekShifts.reduce((s: number, l: any) => s + (Number(l.kilometers ?? l.km_driven ?? 0) || 0), 0);
-  const thisWeekHoursTotal = thisWeekShifts.reduce((s: number, l: any) => s + Math.max(0.5, Number(l.hours_worked ?? l.duration_hours ?? 8) || 8), 0);
-  let scorecardBestDayLabel = bestHoursReport.bestDay?.day || '—';
-  let scorecardBestDayNetKes = bestHoursReport.bestDay?.avgNet || 0;
-  for (const [dKey, dNet] of dailyNetByDate.entries()) {
-    if (dNet > scorecardBestDayNetKes) {
-      scorecardBestDayNetKes = dNet;
-      const dtObj = new Date(`${dKey}T12:00:00Z`);
-      scorecardBestDayLabel = !Number.isNaN(dtObj.getTime())
-        ? `${dtObj.toLocaleDateString('en-US', { weekday: 'short', timeZone: 'UTC' })} (${dKey})`
-        : dKey;
+  const todayGrossEarnedForSc = todayShifts.reduce((s: number, l: any) => s + (Number(l.total_earned || 0) || 0), 0);
+
+  const buildWeekScorecardBundle = (monIso: string, isCurrentWeek: boolean) => {
+    const monDt = new Date(`${monIso}T12:00:00Z`);
+    const sunDt = new Date(monDt);
+    sunDt.setUTCDate(monDt.getUTCDate() + 6);
+    const sunIso = sunDt.toISOString().slice(0, 10);
+    const wShifts = (rider_logs || []).filter((l: any) => {
+      const d = String(l.date || '').slice(0, 10);
+      return d >= monIso && d <= sunIso;
+    });
+    const wNetByDate = new Map<string, number>();
+    let wNet = 0;
+    let wGross = 0;
+    let wKm = 0;
+    let wHours = 0;
+    for (const l of wShifts) {
+      const d = String(l.date || '').slice(0, 10);
+      const g = Number(l.total_earned || 0) || 0;
+      const exp = Number(l.fuel_cost || 0) + Number(l.food_spent || 0) + Number(l.airtime_spent || 0) + Number(l.misc_expenses || 0) + Number(l.maintenance_cost || 0);
+      const n = Math.max(0, g - exp);
+      wGross += g;
+      wNet += n;
+      wKm += Number(l.kilometers ?? l.km_driven ?? 0) || 0;
+      wHours += Math.max(0.5, Number(l.shift_hours ?? l.hours_worked ?? l.duration_hours ?? 8) || 8);
+      if (g > 0 && d) wNetByDate.set(d, (wNetByDate.get(d) || 0) + n);
     }
-  }
-  const weeklyScorecard = buildWeeklyHustleScorecard({
-    weekLabel: `Week of ${currentWeekMondayStr}`,
-    shiftsCount: uniqueDaysLoggedThisWeek,
-    workDaysPerWeek,
-    totalGrossKes: thisWeekGrossEarned,
-    totalNetKes: thisWeekNetEarned,
-    totalKm: thisWeekKmTotal,
-    avgNetPerHr: thisWeekHoursTotal > 0 ? thisWeekNetEarned / thisWeekHoursTotal : 0,
-    bestDayLabel: scorecardBestDayLabel,
-    bestDayNetKes: scorecardBestDayNetKes,
-    topPlatform: bestHoursReport.topPlatformByHr?.platform || 'General',
-    streakDays: Number(quest_streak?.currentStreakDays ?? extraStreakDaysCount ?? 0),
-    chestLabel: String(quest_streak?.chestLabel || 'Locked'),
-    chestIcon: String(quest_streak?.chestIcon || '🎁'),
-    cardsHit: Number(quest_streak?.cardsHitThisWeek ?? uniqueDaysLoggedThisWeek ?? 0),
-    totalCards: Number(quest_streak?.totalDeckCards ?? workDaysPerWeek ?? 6),
-  });
+
+    let bestLabel = '—';
+    let bestNet = 0;
+    for (const [dKey, dNet] of wNetByDate.entries()) {
+      if (dNet > bestNet) {
+        bestNet = dNet;
+        const dtObj = new Date(`${dKey}T12:00:00Z`);
+        bestLabel = !Number.isNaN(dtObj.getTime())
+          ? `${dtObj.toLocaleDateString('en-US', { weekday: 'short', timeZone: 'UTC' })} (${dKey})`
+          : dKey;
+      }
+    }
+    if (bestNet === 0 && bestHoursReport.bestDay) {
+      bestLabel = bestHoursReport.bestDay.day;
+      bestNet = bestHoursReport.bestDay.avgNet;
+    }
+
+    const weekPlatReport = computeBestHoursAndDays(wShifts);
+    const topApp = weekPlatReport.topPlatformByHr?.platform || bestHoursReport.topPlatformByHr?.platform || 'General';
+
+    let wStreak = quest_streak;
+    if (!isCurrentWeek) {
+      const wFixedExp = strictFuelAllowance + strictPersonalCap + strictDailyKodi;
+      const wUserSeed = String(username || email || 'guest');
+      const wQuest = computeDailyQuest({
+        todayIso: sunIso,
+        baseNetFloorKes: strictNetFloor,
+        fixedExpensesKes: wFixedExp,
+        mode: strict_saver_config?.target_mode || 'FLEX_RANDOM',
+        minGrossKes: strict_saver_config?.flex_gross_min_kes,
+        maxGrossKes: strict_saver_config?.flex_gross_max_kes,
+        stepKes: strict_saver_config?.flex_step_kes,
+        userSeed: wUserSeed,
+        workDaysPerWeek,
+        learnedPeakDay: flex_schedule?.learnedPeakDay || null,
+      });
+      wStreak = computeQuestStreakAndChest({
+        todayIso: sunIso,
+        riderLogs: rider_logs || [],
+        restDays: Array.isArray(data?.weekly_rest_days) ? data.weekly_rest_days : [],
+        dailyQuest: wQuest,
+        baseNetFloorKes: strictNetFloor,
+        fixedExpensesKes: wFixedExp,
+        userSeed: wUserSeed,
+        learnedPeakDay: flex_schedule?.learnedPeakDay || null,
+      });
+    }
+
+    const daysCount = isCurrentWeek ? uniqueDaysLoggedThisWeek : wNetByDate.size;
+    return buildWeeklyHustleScorecard({
+      weekLabel: formatScorecardWeekLabel(monIso),
+      shiftsCount: daysCount,
+      workDaysPerWeek,
+      daysWorkedIn7: daysCount,
+      totalGrossKes: wGross,
+      totalNetKes: wNet,
+      ...(isCurrentWeek ? { todayGrossKes: todayGrossEarnedForSc, todayNetKes: todayNetEarned } : {}),
+      totalKm: wKm,
+      avgNetPerHr: wHours > 0 ? wNet / wHours : 0,
+      bestDayLabel: bestLabel,
+      bestDayNetKes: bestNet,
+      topPlatform: topApp,
+      streakDays: Number(wStreak?.currentStreakDays ?? extraStreakDaysCount ?? 0),
+      chestLabel: String(wStreak?.chestLabel || 'Locked'),
+      chestIcon: String(wStreak?.chestIcon || '🎁'),
+      cardsHit: Number(wStreak?.cardsHitThisWeek ?? daysCount ?? 0),
+      totalCards: Number(wStreak?.totalDeckCards ?? workDaysPerWeek ?? 6),
+    });
+  };
+
+  const prevWeekMonDate = new Date(`${currentWeekMondayStr}T12:00:00Z`);
+  prevWeekMonDate.setUTCDate(prevWeekMonDate.getUTCDate() - 7);
+  const prevWeekMondayStr = prevWeekMonDate.toISOString().slice(0, 10);
+  const prevWeekSunDate = new Date(`${prevWeekMondayStr}T12:00:00Z`);
+  prevWeekSunDate.setUTCDate(prevWeekSunDate.getUTCDate() + 6);
+  const prevWeekSundayStr = prevWeekSunDate.toISOString().slice(0, 10);
+  const prevWeekShiftsCount = (rider_logs || []).filter((l: any) => {
+    const d = String(l.date || '').slice(0, 10);
+    return d >= prevWeekMondayStr && d <= prevWeekSundayStr && Number(l.total_earned || 0) > 0;
+  }).length;
+
+  const weeklyScorecardThis = buildWeekScorecardBundle(currentWeekMondayStr, true);
+  const weeklyScorecardLast = buildWeekScorecardBundle(prevWeekMondayStr, false);
+  const defaultScorecardWeek = (thisWeekEarnedShiftsCount <= 1 && prevWeekShiftsCount >= 2) ? 'LAST' : 'THIS';
+  const weeklyScorecard = defaultScorecardWeek === 'LAST' ? weeklyScorecardLast : weeklyScorecardThis;
 
   // 📦 Sunday Batch Waterfall Holding Pot (Avoid Daily M-Pesa Charges)
   const batchPotEntries: any[] = Array.isArray(weekly_batch_pot) ? weekly_batch_pot : [];
@@ -4353,12 +4436,18 @@ export function renderRiderDashboard(data: any): string {
                             <p class="text-[10px] text-purple-200/80">1-tap WhatsApp/Notes summary</p>
                         </div>
                     </div>
-                    <label class="inline-flex items-center gap-1.5 text-[10px] font-bold text-purple-200 cursor-pointer shrink-0">
-                        <input type="checkbox" id="scorecard-privacy-toggle" onchange="renderWeeklyScorecardPreview()" class="rounded border-purple-400 bg-slate-900 text-amber-400">
-                        <span>🙈 Hide Balances</span>
-                    </label>
+                    <div class="flex items-center gap-2 shrink-0">
+                        <div class="flex items-center bg-slate-950/80 p-0.5 rounded-lg border border-purple-700/50 text-[10px] font-bold">
+                            <button type="button" id="scorecard-wk-this" onclick="setScorecardWeek('THIS')" class="px-2 py-0.5 rounded-md transition ${defaultScorecardWeek === 'THIS' ? 'bg-purple-600 text-white' : 'text-purple-300 hover:text-white'}">This Wk</button>
+                            <button type="button" id="scorecard-wk-last" onclick="setScorecardWeek('LAST')" class="px-2 py-0.5 rounded-md transition ${defaultScorecardWeek === 'LAST' ? 'bg-purple-600 text-white' : 'text-purple-300 hover:text-white'}">Last Wk</button>
+                        </div>
+                        <label class="inline-flex items-center gap-1.5 text-[10px] font-bold text-purple-200 cursor-pointer shrink-0">
+                            <input type="checkbox" id="scorecard-privacy-toggle" onchange="renderWeeklyScorecardPreview()" class="rounded border-purple-400 bg-slate-900 text-amber-400">
+                            <span>🙈 Hide</span>
+                        </label>
+                    </div>
                 </div>
-                <pre id="weekly-scorecard-preview" class="p-2.5 rounded-xl bg-slate-950/90 border border-purple-800/60 text-[10px] sm:text-[11px] font-mono text-purple-100 whitespace-pre-wrap leading-relaxed max-h-40 overflow-y-auto">${escapeHtml(weeklyScorecard.fullText)}</pre>
+                <pre id="weekly-scorecard-preview" class="p-2.5 rounded-xl bg-slate-950/90 border border-purple-800/60 text-[10px] sm:text-[11px] font-mono text-purple-100 whitespace-pre-wrap leading-relaxed max-h-44 overflow-y-auto">${escapeHtml(weeklyScorecard.fullText)}</pre>
                 <div class="flex flex-wrap items-center gap-2">
                     <button type="button" onclick="copyWeeklyScorecard()" class="flex-1 px-3 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-black transition active:scale-95">
                         📋 Copy Scorecard
@@ -8888,11 +8977,22 @@ export function renderRiderDashboard(data: any): string {
         // ------------------------------------------------------------------
         // 🏆 WEEKLY HUSTLE SCORECARD COPY & PRIVACY-SAFE SHARE
         // ------------------------------------------------------------------
-        var WEEKLY_SCORECARD_DATA = ${safeJsonForScript(weeklyScorecard)};
+        var WEEKLY_SCORECARD_DATA = ${safeJsonForScript({ THIS: weeklyScorecardThis, LAST: weeklyScorecardLast, active: defaultScorecardWeek })};
+
+        function setScorecardWeek(wk) {
+            WEEKLY_SCORECARD_DATA.active = wk === 'LAST' ? 'LAST' : 'THIS';
+            var bThis = document.getElementById('scorecard-wk-this');
+            var bLast = document.getElementById('scorecard-wk-last');
+            if (bThis) bThis.className = 'px-2 py-0.5 rounded-md transition ' + (WEEKLY_SCORECARD_DATA.active === 'THIS' ? 'bg-purple-600 text-white' : 'text-purple-300 hover:text-white');
+            if (bLast) bLast.className = 'px-2 py-0.5 rounded-md transition ' + (WEEKLY_SCORECARD_DATA.active === 'LAST' ? 'bg-purple-600 text-white' : 'text-purple-300 hover:text-white');
+            renderWeeklyScorecardPreview();
+        }
+        window.setScorecardWeek = setScorecardWeek;
 
         function getActiveScorecardText() {
             var chk = document.getElementById('scorecard-privacy-toggle');
-            return (chk && chk.checked) ? WEEKLY_SCORECARD_DATA.privacyText : WEEKLY_SCORECARD_DATA.fullText;
+            var cur = WEEKLY_SCORECARD_DATA[WEEKLY_SCORECARD_DATA.active] || WEEKLY_SCORECARD_DATA.THIS;
+            return (chk && chk.checked) ? cur.privacyText : cur.fullText;
         }
 
         function renderWeeklyScorecardPreview() {
