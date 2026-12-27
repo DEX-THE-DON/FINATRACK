@@ -7,7 +7,8 @@ import {
   parseTimeToMinutes,
   formatMoney,
   allocateWaterfallSplit,
-  getNairobiTodayIso
+  getNairobiTodayIso,
+  getWeekBoundsIso
 } from '../utils/math';
 import { Decimal } from 'decimal.js';
 import { getPaystackConfig, isPaystackServerConfigured, isUserPaywalled, verifyPaystackPayment } from '../utils/paystack';
@@ -1631,7 +1632,9 @@ riderRoutes.post('/rider/logs', async (c) => {
   }
 
   const redeemedParam = paystackRedeemed ? '&paystack_redeemed=1' : '';
-  return c.redirect(`/rider?toast=${encodeURIComponent(paystackToastPrefix + strictToastMsg)}${redeemedParam}#shift-briefing-card`, 303);
+  const { mondayIso: currentEatMondayIso } = getWeekBoundsIso(getNairobiTodayIso());
+  const scorecardWeekParam = logDate < currentEatMondayIso ? '&scorecard_week=LAST' : '';
+  return c.redirect(`/rider?toast=${encodeURIComponent(paystackToastPrefix + strictToastMsg)}${redeemedParam}${scorecardWeekParam}#shift-briefing-card`, 303);
 });
 
 riderRoutes.post('/rider/logs/sync/:id', async (c) => {

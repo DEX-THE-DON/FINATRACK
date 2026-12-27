@@ -48,6 +48,7 @@ export function renderRiderDashboard(data: any): string {
     allocation_rules = [],
     accounts = [],
     toast = '',
+    scorecard_week = '',
     usd_to_kes = 129.0,
     current_currency = 'Ksh',
     today = getNairobiTodayIso(),
@@ -384,7 +385,13 @@ export function renderRiderDashboard(data: any): string {
 
   const weeklyScorecardThis = buildWeekScorecardBundle(currentWeekMondayStr, true);
   const weeklyScorecardLast = buildWeekScorecardBundle(prevWeekMondayStr, false);
-  const defaultScorecardWeek = (thisWeekEarnedShiftsCount <= 1 && prevWeekShiftsCount >= 2) ? 'LAST' : 'THIS';
+  const defaultScorecardWeek = scorecard_week === 'LAST'
+    ? 'LAST'
+    : scorecard_week === 'THIS'
+      ? 'THIS'
+      : ((thisWeekEarnedShiftsCount === 0 && prevWeekShiftsCount > 0) || (thisWeekEarnedShiftsCount <= 1 && prevWeekShiftsCount >= 2))
+        ? 'LAST'
+        : 'THIS';
   const weeklyScorecard = defaultScorecardWeek === 'LAST' ? weeklyScorecardLast : weeklyScorecardThis;
 
   // 📦 Sunday Batch Waterfall Holding Pot (Avoid Daily M-Pesa Charges)

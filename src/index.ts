@@ -1637,6 +1637,7 @@ app.get('/rider', async (c) => {
     allocation_rules: resolveEffectiveAllocationRules(c, allocationRules),
     accounts: accounts || [],
     toast,
+    scorecard_week: String(c.req.query('scorecard_week') || '').toUpperCase(),
     usd_to_kes: USD_TO_KES,
     current_currency: userCurrency,
     today: todayRiderIso,
